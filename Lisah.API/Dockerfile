@@ -12,8 +12,8 @@ EXPOSE 8081
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
-COPY ["Lisah.API/Lisah.API.csproj", "Lisah.API/"]
-RUN dotnet restore "Lisah.API/Lisah.API.csproj"
+COPY ["Lisah.API.csproj", "./"]
+RUN dotnet restore "Lisah.API.csproj"
 COPY . .
 WORKDIR "/src/Lisah.API"
 RUN dotnet build "Lisah.API.csproj" -c $BUILD_CONFIGURATION -o /app/build
