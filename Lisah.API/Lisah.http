@@ -1,0 +1,79 @@
+@Lisah_HostAddress = http://localhost:5149
+
+////////////////////AUTHENTICATION////////////////////
+// Sign Up 
+POST {{Lisah_HostAddress}}/api/auth/signup
+Accept: application/json
+Content-Type: application/json
+
+{
+  "email": "alan@gmail.com",
+  "password": "alan",
+  "firstName": "douglas",
+  "lastName": "alan"
+}
+###
+
+// Sign In 
+POST {{Lisah_HostAddress}}/api/auth/signin
+Accept: application/json
+Content-Type: application/json
+
+{
+  "email": "alan@gmail.com",
+  "password": "alan"
+}
+###
+
+// Verify Email
+POST {{Lisah_HostAddress}}/api/auth/verify-email
+Accept: application/json
+Content-Type: application/json
+
+{
+  "email": "alan@gmail.com",
+  "code": "747867"
+}
+###
+
+// Refresh Token
+POST {{Lisah_HostAddress}}/api/auth/refresh
+Accept: application/json
+Content-Type: application/json
+###
+
+// Logout
+GET {{Lisah_HostAddress}}/api/auth/logout
+Accept: application/json
+Content-Type: application/json
+###
+
+// Resend Verification Email
+POST {{Lisah_HostAddress}}/api/auth/resend-verification
+Accept: application/json
+Content-Type: application/json
+
+{
+  "email": "alan@gmail.com"
+}
+###
+
+// Forgot Password
+POST {{Lisah_HostAddress}}/api/auth/forgot-password
+Accept: application/json
+Content-Type: application/json
+
+{
+  "email": "iyohajoy@gmail.com"
+}
+###
+
+// Reset Password
+POST {{Lisah_HostAddress}}/api/auth/reset-password
+Accept: application/json
+Content-Type: application/json
+
+{
+  "token": "JvzKWQl46tgR40Qrj3DRO8ml7KbhH0iiBiu5nodXF8DAazzpqvDeB%2FhU8%2BmVIDZG6sWU0O7bN2PKWHg4I9s5sA%3D%3D.",
+  "newPassword": "newPassword"
+}
