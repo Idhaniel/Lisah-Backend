@@ -43,10 +43,7 @@ namespace Lisah.API.Controllers
         /// </summary>
         /// <remarks>
         /// This endpoint allows a registered and verified user to sign in by providing valid credentials.  
-        /// If successful, it returns an access token and attaches a refresh token as an HttpOnly cookie.
-        /// The response also includes basic user details along with aggregated statistics such as the  
-        /// number of farms, ponds, and fishes associated with the user.  
-        /// 
+        /// If successful, it returns an access token and attaches a refresh token as an HttpOnly cookie. 
         /// If the account is unverified or credentials are invalid, appropriate error responses are returned.
         ///
         /// Sample request:
@@ -68,10 +65,6 @@ namespace Lisah.API.Controllers
         ///                 "firstName": "Jane",
         ///                 "lastName": "Doe",
         ///                 "email": "jane.doe@example.com",
-        ///                 "wallet": "0xabc123...",
-        ///                 "farmCount": 2,
-        ///                 "pondCount": 5,
-        ///                 "fishCount": 1200
         ///             }
         ///         },
         ///         "statusCode": 200
