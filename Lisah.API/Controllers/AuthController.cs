@@ -265,7 +265,7 @@ namespace Lisah.API.Controllers
         /// 
         /// Sample request:
         /// 
-        ///     GET /verify-email?token=eyJhbGciOiJIUzI1NiIsInR...
+        ///     POST /verify-email
         /// 
         /// Sample successful response:
         /// 

@@ -10,7 +10,10 @@
         /// Indicates that the request failed.
         /// Always false for this DTO.
         /// </summary>
-        public override bool Success => false;
+        public ErrorResponseDto()
+        {
+            Success = false;
+        }
 
         /// <summary>
         /// One or more error messages describing why the request failed.

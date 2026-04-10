@@ -2,7 +2,7 @@
 {
     public abstract class ApiResponseDto
     {
-        public abstract bool Success { get; }
+        public bool Success { get; init; }
         public abstract int StatusCode { get; init; }
     }
 }
