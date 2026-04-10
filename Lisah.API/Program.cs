@@ -104,4 +104,11 @@ app.UseAuthorization();
 
 app.MapControllers();
 
+// Run Migrations at startup
+using (var scope = app.Services.CreateScope())
+{
+    var dbContext = scope.ServiceProvider.GetRequiredService<LisahDbContext>();
+    dbContext.Database.Migrate();
+}
+
 app.Run();
