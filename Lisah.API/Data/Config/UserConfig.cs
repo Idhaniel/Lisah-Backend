@@ -13,8 +13,7 @@ namespace Lisah.API.Data.Config
 
             builder.Property(u => u.Id).UseIdentityColumn();
 
-            builder.Property(u => u.FirstName).IsRequired();
-            builder.Property(u => u.LastName).IsRequired();
+            builder.Property(u => u.Username).IsRequired();
 
             builder.HasIndex(u => u.Email).IsUnique();
             builder.Property(u => u.Email).IsRequired();

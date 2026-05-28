@@ -22,64 +22,35 @@ namespace Lisah.API.Controllers
         private readonly PasswordHandlerService passwordHandler;
         private readonly LisahDbContext dbContext;
         private readonly IEmailService emailService;
+        private readonly OtpService otpService;
 
         // Register Services via DI
         public AuthController(
             PasswordHandlerService _passwordHandler,
             LisahDbContext _dbContext,
             JwtService _jwtService,
-            IEmailService _emailService
+            IEmailService _emailService,
+            OtpService _otpService
             )
         {
             passwordHandler = _passwordHandler;
             dbContext = _dbContext;
             jwtService = _jwtService;
             emailService = _emailService;
+            otpService = _otpService;
         }
 
-        //-------------------------------- Sign In an existing user --------------------------------------
         /// <summary>
-        /// Authenticates a user and returns access and refresh tokens.
+        /// Sign in to an existing account.
         /// </summary>
         /// <remarks>
-        /// This endpoint allows a registered and verified user to sign in by providing valid credentials.  
-        /// If successful, it returns an access token and attaches a refresh token as an HttpOnly cookie. 
-        /// If the account is unverified or credentials are invalid, appropriate error responses are returned.
-        ///
-        /// Sample request:
-        /// 
-        ///     POST /signin
-        ///     {
-        ///         "email": "jane.doe@example.com",
-        ///         "password": "YourStrongPassword123"
-        ///     }
-        ///
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": {
-        ///             "token": "eyJhbGciOiJIUzI1NiIsInR...",
-        ///             "user": {
-        ///                 "id": 1,
-        ///                 "firstName": "Jane",
-        ///                 "lastName": "Doe",
-        ///                 "email": "jane.doe@example.com",
-        ///             }
-        ///         },
-        ///         "statusCode": 200
-        ///     }
-        ///
-        /// Sample error response (unverified):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "User not verified",
-        ///         "statusCode": 401
-        ///     }
+        /// On success, returns a JWT access token in the body and a 7-day refresh token in an
+        /// <c>HttpOnly</c> cookie. The response's <c>user.isKycVerified</c> flag tells the frontend
+        /// whether to route the user into the app or to the KYC screen.
         /// </remarks>
-        /// <param name="request">User login credentials (email and password).</param>
-        /// <returns>A success response with access token and user info, or an error if authentication fails.</returns>
+        /// <response code="200">Sign-in successful.</response>
+        /// <response code="400">No account exists for the provided email.</response>
+        /// <response code="401">Email not verified, or password is incorrect.</response>
         [HttpPost("signin")]
         [ProducesResponseType(typeof(SuccessResponseDto<AuthResponseDto>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
@@ -94,10 +65,10 @@ namespace Lisah.API.Controllers
                 .Select(u => new
                 {
                     u.Id,
-                    u.FirstName,
-                    u.LastName,
+                    u.Username,
                     u.Email,
-                    u.IsVerified,
+                    u.IsEmailVerified,
+                    u.IsKycVerified,
                     u.Password
                 })
                 .FirstOrDefaultAsync();
@@ -109,7 +80,7 @@ namespace Lisah.API.Controllers
             }
 
             // Check if user is verified
-            if (!userData.IsVerified)
+            if (!userData.IsEmailVerified)
             {
                 return Unauthorized(new ErrorResponseDto<string> { Errors = "User not verified", StatusCode = StatusCodes.Status401Unauthorized });
             }
@@ -122,7 +93,7 @@ namespace Lisah.API.Controllers
             }
 
             // Generate access and refresh token
-            CreateTokenForUserDto user = new(userData.Id, userData.Email);
+            CreateTokenForUserDto user = new(userData.Id, userData.Email, userData.IsKycVerified);
             (string accessToken, RefreshTokenEntity refreshToken) = jwtService.GenerateTokens(user, HttpContext.Connection.RemoteIpAddress?.ToString());
 
             // Revoke any existing refresh tokens for this user
@@ -152,62 +123,26 @@ namespace Lisah.API.Controllers
             AuthResponseDto response = new()
             {
                 Token = accessToken,
-                User = new UserInfoDto(userData.Id, userData.FirstName, userData.LastName, userData.Email)
+                User = new UserInfoDto(userData.Id, userData.Username, userData.Email, userData.IsKycVerified)
             };
 
             return Ok(new SuccessResponseDto<AuthResponseDto> { Data = response, StatusCode = StatusCodes.Status200OK });
         }
 
-        //---------------------------------- Sign Up a new user ------------------------------------------
         /// <summary>
-        /// Registers a new user account and sends an email verification link.
+        /// Create a new user account.
         /// </summary>
         /// <remarks>
-        /// This endpoint allows a new user to create an account by providing their details (email, password,  
-        /// first name, and last name). If the email already exists, the request is rejected.  
-        /// 
-        /// Upon successful registration:
-        /// - The user is created with an unverified status.  
-        /// - A verification token is generated and stored in the database.  
-        /// - A verification email containing a unique URL is sent to the user.  
-        /// 
-        /// The user must verify their email before being able to sign in.  
-        /// 
-        /// Sample request:
-        /// 
-        ///     POST /signup
-        ///     {
-        ///         "email": "jane.doe@example.com",
-        ///         "password": "YourStrongPassword123",
-        ///         "firstName": "Jane",
-        ///         "lastName": "Doe"
-        ///     }
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "Sign-up successful. Please check your email to verify your account.",
-        ///         "statusCode": 201
-        ///     }
-        /// 
-        /// Sample error response (user already exists):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "User already exists",
-        ///         "statusCode": 409
-        ///     }
+        /// On success, a 6-digit verification code is emailed to the address provided. The code
+        /// expires in 10 minutes. The account remains in an <c>unverified</c> state until
+        /// <c>verify-email</c> is called with the correct code.
         /// </remarks>
-        /// <param name="request">User registration details (email, password, first name, last name).</param>
-        /// <param name="config">Configuration object for retrieving app base URL.</param>
-        /// <returns>
-        /// A success response with a verification email sent message, or an error if the user already exists.
-        /// </returns>
+        /// <response code="201">Sign-up successful. Verification email sent.</response>
+        /// <response code="409">An account already exists for the provided email.</response>
         [HttpPost("signup")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status201Created)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status409Conflict)]
-        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request, IConfiguration config)
+        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request)
         {
             request.Email = request.Email.Trim().ToLower();
             // Check if existing user on database
@@ -223,70 +158,32 @@ namespace Lisah.API.Controllers
             UserEntity user = new()
             {
                 Email = request.Email,
-                Password = passwordHandler.HashPassword(request.Password), // Hash the password first
-                FirstName = request.FirstName,
-                LastName = request.LastName,
-                IsVerified = false,
+                Username = request.Username,
+                Password = passwordHandler.HashPassword(request.Password), // Hash the password first           
+                IsEmailVerified = false,
             };
 
             dbContext.Users.Add(user);
             await dbContext.SaveChangesAsync();
 
-            var verificationCode = RandomNumberGenerator.GetInt32(100000, 999999).ToString();
+            var otp = await otpService.CreateAsync(user.Id, OtpPurpose.EmailVerification);
 
-            // Store email verification code in DB
-            dbContext.EmailVerifications.Add(new()
-            {
-                UserId = user.Id,
-                VerificationCode = BCrypt.Net.BCrypt.HashPassword(verificationCode),
-                CreatedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddMinutes(10),
-                IsUsed = false,
-                AttemptCount = 0
-            });
-            await dbContext.SaveChangesAsync();
-            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {verificationCode}. This code will expire in 10 minutes.");
+            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
 
             // Send Response
             string response = "Sign-up successful. Please check your email to verify your account.";
             return Created("", new SuccessResponseDto<string> { Data = response, StatusCode = StatusCodes.Status201Created });
         }
 
-        //------------------------------------ Verify user email ------------------------------------------
         /// <summary>
-        /// Verifies a user's email address using a verification token.
+        /// Verify the user's email using the 6-digit code sent at signup.
         /// </summary>
         /// <remarks>
-        /// This endpoint confirms a user's email by validating a previously generated verification token.  
-        /// 
-        /// Workflow:
-        /// - The token is checked for validity (not expired, not already used, and exists in the database).  
-        /// - If valid, the token is marked as used, and the user's account is marked as verified.  
-        /// 
-        /// Sample request:
-        /// 
-        ///     POST /verify-email
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "Email verified successfully",
-        ///         "statusCode": 200
-        ///     }
-        /// 
-        /// Sample error response (invalid or expired token):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "Invalid or expired verification token",
-        ///         "statusCode": 400
-        ///     }
+        /// After 5 failed attempts the active code is locked and a new one must be requested via
+        /// <c>verify-email</c>.
         /// </remarks>
-        /// <param name="request">The verification token sent to the user's email.</param>
-        /// <returns>
-        /// A success response if verification is completed, or an error if the token is invalid or expired.
-        /// </returns>
+        /// <response code="200">Email verified successfully. The user can now sign in.</response>
+        /// <response code="400">Invalid email, expired code, wrong code, or too many attempts.</response>
         [HttpPost("verify-email")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
@@ -297,96 +194,35 @@ namespace Lisah.API.Controllers
 
             // Find the unverified user by email
             var unverifiedUser = await dbContext.Users
-                .FirstOrDefaultAsync(u => u.Email == request.Email && !u.IsVerified);
+                .FirstOrDefaultAsync(u => u.Email == request.Email && !u.IsEmailVerified);
 
             if (unverifiedUser == null)
             {
                 return BadRequest(new ErrorResponseDto<string> { Errors = "Invalid email or user already verified", StatusCode = StatusCodes.Status400BadRequest });
             }
 
-            // Find the latest valid verification token for this user. Tbh Ive made sure only one is active at any particular time
-            var verification = await dbContext.EmailVerifications
-                .OrderByDescending(ev => ev.CreatedAt)
-                .FirstOrDefaultAsync(ev => 
-                    ev.UserId == unverifiedUser.Id &&
-                    !ev.IsUsed &&
-                    ev.ExpiresAt > DateTime.UtcNow);
+            var result = await otpService.VerifyAsync(unverifiedUser.Id, OtpPurpose.EmailVerification, request.Code);
 
-            if (verification == null)
+            if (!result.Success)
             {
-                return BadRequest(new ErrorResponseDto<string> { Errors = "Invalid or expired verification code", StatusCode = StatusCodes.Status400BadRequest });
+                return BadRequest(new ErrorResponseDto<string> { Errors = result.Error, StatusCode = StatusCodes.Status400BadRequest });
             }
 
-            if (verification.IsLocked)
-            {
-                return BadRequest(new ErrorResponseDto<string>
-                {
-                    Errors = "Too many attempts. Please request a new code.",
-                    StatusCode = StatusCodes.Status400BadRequest
-                });
-            }
-
-            // Verify the provided code against the stored hash
-            if (!BCrypt.Net.BCrypt.Verify(request.Code, verification.VerificationCode))
-            {
-                verification.AttemptCount++;
-
-                if (verification.AttemptCount >= 5)
-                {
-                    verification.IsLocked = true;
-                }
-                await dbContext.SaveChangesAsync();
-
-                return BadRequest(new ErrorResponseDto<string>
-                {
-                    Errors = "Invalid code",
-                    StatusCode = StatusCodes.Status400BadRequest
-                });
-            }
-            // Mark the token as used
-            verification.IsUsed = true;
-            unverifiedUser.IsVerified = true;
+            unverifiedUser.IsEmailVerified = true;
             await dbContext.SaveChangesAsync();
             return Ok(new SuccessResponseDto<string> { Data = "Email verified successfully", StatusCode = StatusCodes.Status200OK });
         }
 
-        //--------------------------------------- Refresh Access Token ----------------------------------------
-        // Refresh access token using refresh token
+
         /// <summary>
-        /// Renews a user's access token using a valid refresh token.
+        /// Exchange the refresh token cookie for a new access token.
         /// </summary>
         /// <remarks>
-        /// This endpoint issues a new access token if a valid refresh token is provided.  
-        /// 
-        /// Workflow:
-        /// - The refresh token is retrieved from the HttpOnly cookie.  
-        /// - It is validated against the database to ensure it exists, is not expired, and is not revoked.  
-        /// - If valid, a new access token is generated and returned.  
-        /// 
-        /// Sample request:
-        /// 
-        ///     POST /refresh
-        ///     (No body required, refresh token must be stored in cookies)
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "eyJhbGciOiJIUzI1NiIsInR...",
-        ///         "statusCode": 200
-        ///     }
-        /// 
-        /// Sample error response (missing or invalid refresh token):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "Invalid or expired refresh token",
-        ///         "statusCode": 401
-        ///     }
+        /// Reads the user's current <c>IsKycVerified</c> from the database, so a freshly-issued token
+        /// reflects KYC completion even if the previous token was issued before KYC was finished.
         /// </remarks>
-        /// <returns>
-        /// A success response with a new access token, or an error if the refresh token is invalid or expired.
-        /// </returns>
+        /// <response code="200">New access token returned.</response>
+        /// <response code="401">Refresh token missing, expired, or revoked.</response>
         [HttpPost("refresh")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
@@ -409,7 +245,7 @@ namespace Lisah.API.Controllers
             }
 
             // Renew access token
-            string accessToken = jwtService.RenewAccessToken(new CreateTokenForUserDto(existingToken.User.Id, existingToken.User.Email));
+            string accessToken = jwtService.RenewAccessToken(new CreateTokenForUserDto(existingToken.User.Id, existingToken.User.Email, existingToken.User.IsKycVerified));
 
             return Ok(new SuccessResponseDto<string>
             {
@@ -418,45 +254,14 @@ namespace Lisah.API.Controllers
             });
         }
 
-        //----------------------------------------- Logout user ------------------------------------------------
-        // Logout user by revoking refresh token
         /// <summary>
-        /// Logs out a user by revoking their refresh token and deleting it from cookies.
+        /// Log out by revoking the active refresh token and clearing the cookie.
         /// </summary>
         /// <remarks>
-        /// This endpoint ensures that a user's refresh token is invalidated, preventing further token renewals.  
-        /// 
-        /// Workflow:
-        /// - The refresh token is retrieved from the HttpOnly cookie.  
-        /// - If missing, the request is rejected with a 401 Unauthorized response.  
-        /// - If found, the token is revoked in the database (marked as no longer valid).  
-        /// - The refresh token cookie is then deleted from the client.  
-        /// 
-        /// Sample request:
-        /// 
-        ///     GET /logout
-        ///     (No body required, refresh token must exist in cookies)
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "Logged out successfully",
-        ///         "statusCode": 200
-        ///     }
-        /// 
-        /// Sample error response (missing refresh token):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "Refresh token missing",
-        ///         "statusCode": 401
-        ///     }
+        /// The frontend should also discard its in-memory access token after calling this.
         /// </remarks>
-        /// <returns>
-        /// A success response confirming the user has been logged out,  
-        /// or an error if no valid refresh token was found.
-        /// </returns>
+        /// <response code="200">Logout successful.</response>
+        /// <response code="401">No refresh token cookie was present.</response>
         [HttpGet("logout")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
@@ -537,10 +342,13 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request, IConfiguration config)
+        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request)
         {
+            // FIX: normalize email for the lookup (was missing — would miss matches on case/whitespace differences)
+            var email = request.Email.Trim().ToLower();
+
             var user = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email == request.Email);
-            if (user == null)
+            if (user is null)
             {
                 return NotFound(new ErrorResponseDto<string>
                 {
@@ -549,7 +357,7 @@ namespace Lisah.API.Controllers
                 });
             }
 
-            if (user.IsVerified)
+            if (user.IsEmailVerified)
             {
                 return BadRequest(new ErrorResponseDto<string>
                 {
@@ -557,44 +365,18 @@ namespace Lisah.API.Controllers
                     StatusCode = StatusCodes.Status400BadRequest
                 });
             }
-            var userVerifications = await dbContext.EmailVerifications
-                .Where(ev => ev.UserId == user.Id)
-                .OrderByDescending(ev => ev.CreatedAt)
-                .ToListAsync();
 
-            var lastCode = userVerifications.FirstOrDefault();
-
-            var cooldown = TimeSpan.FromMinutes(1);
-
-            if (lastCode != null && lastCode.CreatedAt > DateTime.UtcNow.Subtract(cooldown))
+            var otp = await otpService.CreateAsync(user.Id, OtpPurpose.EmailVerification);
+            if (!otp.Success)
             {
                 return BadRequest(new ErrorResponseDto<string>
                 {
-                    Errors = "Please wait before requesting another code.",
+                    Errors = otp.Error,
                     StatusCode = StatusCodes.Status400BadRequest
                 });
             }
-            // Mark any existing tokens as used
-            foreach (var old in userVerifications.Where(ev => !ev.IsUsed))
-            {
-                old.IsUsed = true;
-            }
 
-            // Create a new token
-            var verificationCode = RandomNumberGenerator.GetInt32(100000, 999999).ToString();
-
-            // Store email verification code in DB
-            dbContext.EmailVerifications.Add(new()
-            {
-                UserId = user.Id,
-                VerificationCode = BCrypt.Net.BCrypt.HashPassword(verificationCode),
-                CreatedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddMinutes(10),
-                IsUsed = false,
-                AttemptCount = 0
-            });
-            await dbContext.SaveChangesAsync();
-            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {verificationCode}. This code will expire in 10 minutes.");
+            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
             return Ok(new SuccessResponseDto<string>
             {
                 Data = "Verification email resent successfully",
@@ -602,190 +384,80 @@ namespace Lisah.API.Controllers
             });
         }
 
-        //----------------------------------------- Forgot Password ----------------------------------------
-        // Send password reset link to email
         /// <summary>
-        /// Initiates the password reset process by sending a reset link to the user’s registered email.
+        /// Initiate a password reset. A 6-digit code will be emailed if the account exists.
         /// </summary>
         /// <remarks>
-        /// This endpoint allows a verified user to request a password reset link.  
-        /// If the user exists and the account is verified, a secure token is generated, stored in the database with an expiration time,  
-        /// and sent to the user’s email inside a reset link.  
-        /// 
-        /// If the user does not exist or the account is unverified, appropriate error responses are returned.
-        /// 
-        /// Sample request:
-        /// 
-        ///     POST /forgot-password
-        ///     {
-        ///         "email": "jane.doe@example.com"
-        ///     }
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "A link to reset your password has been sent to your mail",
-        ///         "statusCode": 200
-        ///     }
-        /// 
-        /// Sample error response (unverified account):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "User Account not verified",
-        ///         "statusCode": 401
-        ///     }
-        /// 
-        /// Sample error response (user not found):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "User not found",
-        ///         "statusCode": 404
-        ///     }
+        /// Always returns 200 with a generic message to prevent attackers from enumerating which
+        /// emails are registered. The reset code expires in 15 minutes.
         /// </remarks>
-        /// <param name="request">The email of the user requesting a password reset.</param>
-        /// <param name="config">Application configuration used to resolve the base URL for the reset link.</param>
-        /// <returns>A success response with confirmation that the reset link was sent, or an error if the request fails.</returns>
+        /// <response code="200">Always - the response is generic whether or not the account exists.</response>
         [HttpPost("forgot-password")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request, IConfiguration config)
+        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request)
         {
             // Check if existing user on database
             var user = await dbContext.Users
                 .AsNoTracking()
-                .Where(u => u.Email == request.Email)
-                .Select(u => new
-                {
-                    u.Id,
-                    u.Email,
-                    u.IsVerified,
-                })
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(u => u.Email == request.Email.Trim().ToLower());
 
-            if (user == null)
+            const string generic = "If an account exists, a reset code has been sent.";
+
+            if (user is null || !user.IsEmailVerified) // not revealing existence on purpose
             {
-                return NotFound(new ErrorResponseDto<string> { Errors = "User not found", StatusCode = StatusCodes.Status404NotFound });
-            }
-            if (!user.IsVerified)
-            {
-                return Unauthorized(new ErrorResponseDto<string> { Errors = "User Account not verified", StatusCode = StatusCodes.Status401Unauthorized });
+                return Ok(new SuccessResponseDto<string> { Data = generic, StatusCode = StatusCodes.Status200OK });
             }
 
-            string passwordResetToken = TokenGenerator.GenerateSecureToken();
-            string encodedToken = Uri.EscapeDataString(passwordResetToken);
-            string? configuredBaseUrl = Environment.GetEnvironmentVariable("APP_BASE_URL")
-                            ?? config["AppSettings:BaseUrl"];
+            var otp = await otpService.CreateAsync(user.Id, OtpPurpose.PasswordReset, validity: TimeSpan.FromMinutes(15));
 
-            string baseUrl = !string.IsNullOrWhiteSpace(configuredBaseUrl) ? configuredBaseUrl : $"{Request.Scheme}://{Request.Host}";
-            string passwordResetUrl = $"{baseUrl}/reset-password?token={encodedToken}";
-
-            await emailService.SendAsync(user.Email, "Reset your password", $"A request to reset your password was initiated: {passwordResetUrl}. If this was not you. Please ignore this mail");
-
-            // Store email verification token in DB
-            dbContext.PasswordResetTokens.Add(new()
+            if(otp.Success)
             {
-                UserId = user.Id,
-                TokenHash = TokenHasher.HashToken(passwordResetToken),
-                CreatedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddMinutes(30),
-                IsUsed = false
-            });
-            await dbContext.SaveChangesAsync();
+                await emailService.SendAsync(user.Email, "Reset your password", $"Your password reset code is : {otp.Code}. It expires in 15 minutes. If this wasn't you, ignore this email");
+            }
 
             return Ok(new SuccessResponseDto<string>
             {
-                Data = "A link to reset your password has been sent to your mail",
+                Data = generic,
                 StatusCode = StatusCodes.Status200OK
             });
         }
 
-        //------------------------------------------- Reset Password -----------------------------------------------
-        // Reset password using reset token
         /// <summary>
-        /// Resets a user’s password using a valid password reset token.
+        /// Set a new password using the code received via <c>forgot-password</c>.
         /// </summary>
-        /// <remarks>
-        /// This endpoint allows a user to reset their password by submitting a new password along with a valid reset token.  
-        /// The token must not be expired or previously used. If the token is valid, the user’s password is updated and the  
-        /// token is marked as used to prevent reuse.  
-        /// 
-        /// If the token is invalid, expired, or already used, or if the associated user is not found, appropriate error  
-        /// responses are returned.
-        /// 
-        /// Sample request:
-        /// 
-        ///     POST /reset-password
-        ///     {
-        ///         "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-        ///         "newPassword": "NewStrongPassword123"
-        ///     }
-        /// 
-        /// Sample successful response:
-        /// 
-        ///     {
-        ///         "success": true,
-        ///         "data": "Password reset successful.",
-        ///         "statusCode": 200
-        ///     }
-        /// 
-        /// Sample error response (invalid/expired token):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "Invalid or expired reset token.",
-        ///         "statusCode": 400
-        ///     }
-        /// 
-        /// Sample error response (user not found):
-        /// 
-        ///     {
-        ///         "success": false,
-        ///         "errors": "User not found.",
-        ///         "statusCode": 404
-        ///     }
-        /// </remarks>
-        /// <param name="request">The reset password request containing the token and the new password.</param>
-        /// <returns>A success response if the password reset is successful, or an error response if it fails.</returns>
+        /// <response code="200">Password reset successfully.</response>
+        /// <response code="400">Invalid email, wrong/expired code, or too many failed attempts.</response>
         [HttpPost("reset-password")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
         public async Task<ActionResult<ApiResponseDto>> ResetPassword([FromBody] ResetPasswordDto request)
         {
-            string hashedToken = TokenHasher.HashToken(request.Token);
+            
 
-            var resetTokenEntry = await dbContext.PasswordResetTokens
-                .FirstOrDefaultAsync(t =>
-                    t.TokenHash == hashedToken &&
-                    t.ExpiresAt > DateTime.UtcNow &&
-                    !t.IsUsed);
-
-            if (resetTokenEntry is null)
+            var user = await dbContext.Users.FirstOrDefaultAsync(u => u.Email == request.Email.Trim().ToLower());
+            if (user is null) // the error message is intentional here so not to leak existence
             {
                 return BadRequest(new ErrorResponseDto<string>
                 {
-                    Errors = "Invalid or expired reset token.",
+                    Errors = "Invalid or expired code.",
                     StatusCode = StatusCodes.Status400BadRequest
                 });
             }
-
-            var user = await dbContext.Users.FindAsync(resetTokenEntry.UserId);
-            if (user is null)
+            var result = await otpService.VerifyAsync(user.Id, OtpPurpose.PasswordReset, request.Code);
+            if(!result.Success)
             {
-                return NotFound(new ErrorResponseDto<string>
+                return BadRequest(new ErrorResponseDto<string>
                 {
-                    Errors = "User not found.",
-                    StatusCode = StatusCodes.Status404NotFound
+                    Errors = result.Error,
+                    StatusCode = StatusCodes.Status400BadRequest
                 });
             }
 
             // Update password
             user.Password = passwordHandler.HashPassword(request.NewPassword);
-            resetTokenEntry.IsUsed = true;
             await dbContext.SaveChangesAsync();
 
             return Ok(new SuccessResponseDto<string>

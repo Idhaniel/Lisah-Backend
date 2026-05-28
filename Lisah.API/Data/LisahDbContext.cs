@@ -7,9 +7,12 @@ namespace Lisah.API.Data
     public class LisahDbContext(DbContextOptions<LisahDbContext> options) : DbContext(options)
     {
         public DbSet<UserEntity> Users { get; set; }
+        public DbSet<OneTimeCode> OneTimeCodes { get; set; }
         public DbSet<RefreshTokenEntity> RefreshTokens { get; set; }
-        public DbSet<EmailVerificationEntity> EmailVerifications { get; set; }
-        public DbSet<PasswordResetTokenEntity> PasswordResetTokens { get; set; }
+        public DbSet<WalletEntity> Wallets { get; set; }
+        public DbSet<VirtualAccountEntity> VirtualAccounts { get; set; }
+        public DbSet<TransactionEntity> Transactions { get; set; }
+        public DbSet<WebhookEventEntity>  WebhookEvents { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

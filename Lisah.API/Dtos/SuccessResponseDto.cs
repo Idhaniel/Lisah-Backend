@@ -1,24 +1,20 @@
 ﻿namespace Lisah.API.Dtos
 {
+    /// <summary>
+    /// Standard wrapper for successful API responses.
+    /// </summary>
+    /// <typeparam name="TData">Type of the payload returned in <see cref="Data"/>.</typeparam>
     public sealed class SuccessResponseDto<TData> : ApiResponseDto
     {
-        /// <summary>
-        /// Indicates that the request was successful.
-        /// Always true for this DTO.
-        /// </summary>
         public SuccessResponseDto()
         {
             Success = true;
         }
 
-        /// <summary>
-        /// The actual data returned from the request.
-        /// </summary>
+        /// <summary>The actual data returned by the request.</summary>
         public TData Data { get; set; }
 
-        /// <summary>
-        /// HTTP status code of the response.
-        /// </summary>
+        /// <inheritdoc/>
         public override int StatusCode { get; init; }
     }
 }

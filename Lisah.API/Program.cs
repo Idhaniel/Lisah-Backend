@@ -1,14 +1,18 @@
 using Lisah.API.Data;
+using Lisah.API.Dtos.Flutterwave;
 using Lisah.API.Interfaces;
 using Lisah.API.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
+using Scalar.AspNetCore;
 using System.Reflection;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
-
+Microsoft.IdentityModel.Logging.IdentityModelEventSource.ShowPII = true;
 // Temporarily unconfigure the 20 seconds request timeout for debugging purposes.
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
@@ -38,9 +42,28 @@ builder.Services.AddAuthentication(options =>
         ValidateLifetime = true,
         ValidateIssuerSigningKey = true
     };
+    //options.Events = new JwtBearerEvents
+    //{
+    //    OnAuthenticationFailed = context =>
+    //    {
+    //        Console.WriteLine($"AUTH FAILED: {context.Exception.GetType().Name}: {context.Exception.Message}");
+    //        return Task.CompletedTask;
+    //    },
+    //    OnChallenge = context =>
+    //    {
+    //        Console.WriteLine($"CHALLENGE: {context.Error}, {context.ErrorDescription}");
+    //        return Task.CompletedTask;
+    //    }
+    //};
 });
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("RequireKycComplete", policy =>
+    {
+        policy.RequireClaim("is_kyc", "true");
+    });
+});
 
 // Database services
 builder.Services.AddDbContext<LisahDbContext>(options =>
@@ -50,10 +73,16 @@ builder.Services.AddDbContext<LisahDbContext>(options =>
         ?? builder.Configuration.GetConnectionString("LisahDatabase"));
 });
 
+builder.Services.Configure<FlutterwaveOptions>(
+    builder.Configuration.GetSection("Flutterwave")
+);
+
 // Helper Services
 builder.Services.AddScoped<PasswordHandlerService>();
 builder.Services.AddScoped<JwtService>();
+builder.Services.AddScoped<OtpService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddScoped<IFlutterwaveWebhookService, FlutterwaveWebhookService>();
 
 builder.Services.AddControllers();
 
@@ -64,10 +93,37 @@ builder.Services.AddOpenApi();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
+    options.SwaggerDoc("v1", new Microsoft.OpenApi.OpenApiInfo { Title = "Lisah API", Version = "v1" });
+
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Paste your JWT here (no 'Bearer ' prefix)."
+    });
+
+    options.AddSecurityRequirement(document => new()
+    {
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
+    });
     var xmlFilename = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
-    options.IncludeXmlComments(Path.Combine(AppContext.BaseDirectory, xmlFilename));
+    var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFilename);
+    if (File.Exists(xmlPath))
+    {
+        options.IncludeXmlComments(xmlPath);
+    }
 });
 
+builder.Services.AddHttpClient<FlutterwaveService>((sp, client)=>
+{
+    var config = sp.GetRequiredService<IOptions<FlutterwaveOptions>>().Value;
+    client.BaseAddress = new Uri(config.BaseUrl);
+});
+
+builder.Services.AddHttpClient<DojahService>();
 
 // CORS 
 builder.Services.AddCors(options =>
@@ -86,6 +142,10 @@ var app = builder.Build();
 
 app.UseSwagger();
 app.UseSwaggerUI();
+app.MapScalarApiReference(options =>
+{
+    options.OpenApiRoutePattern = "/swagger/v1/swagger.json";
+});
 app.MapOpenApi();
 // Configure the HTTP request pipeline.
 //if (app.Environment.IsDevelopment())
@@ -99,16 +159,23 @@ app.UseCors("AllowFrontend");
 //app.Urls.Add($"http://*:{port}");
 
 //app.UseHttpsRedirection();
+//app.Use(async (context, next) =>
+//{
+//    var header = context.Request.Headers["Authorization"].ToString();
+//    Console.WriteLine($"RAW AUTH HEADER: [{header}]");
+//    Console.WriteLine($"LENGTH: {header.Length}");
+//    await next();
+//});
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
 
 // Run Migrations at startup
-using (var scope = app.Services.CreateScope())
-{
-    var dbContext = scope.ServiceProvider.GetRequiredService<LisahDbContext>();
-    dbContext.Database.Migrate();
-}
+//using (var scope = app.Services.CreateScope())
+//{
+//    var dbContext = scope.ServiceProvider.GetRequiredService<LisahDbContext>();
+//    dbContext.Database.Migrate();
+//}
 
 app.Run();

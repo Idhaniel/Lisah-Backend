@@ -3,18 +3,18 @@
 namespace Lisah.API.Dtos
 {
     /// <summary>
-    /// DTO for user sign-in request.
+    /// Request body for signing in to an existing account.
     /// </summary>
     public class SignInDto
     {
-        [Required]
-        [EmailAddress]
+        /// <summary>Email used during registration.</summary>
+        /// <example>user@example.com</example>
+        [Required(ErrorMessage = "Email is required.")]
+        [EmailAddress(ErrorMessage = "Provide a valid email address.")]
         public string Email { get; set; }
 
-        /// <summary>
-        /// User's account password.
-        /// </summary>
-        [Required]
+        /// <summary>Account password.</summary>
+        [Required(ErrorMessage = "Password is required.")]
         public string Password { get; set; }
     }
 }

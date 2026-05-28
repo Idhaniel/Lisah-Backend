@@ -44,6 +44,7 @@ namespace Lisah.API.Services
                 {
                     new Claim(ClaimTypes.NameIdentifier, userInfo.Id.ToString()),
                     new Claim(ClaimTypes.Email, userInfo.Email),
+                    new Claim("is_kyc", userInfo.IsKycVerified.ToString().ToLower())
                 }),
                 NotBefore = now.UtcDateTime,
                 IssuedAt = now.UtcDateTime,
@@ -82,6 +83,7 @@ namespace Lisah.API.Services
                 {
                     new Claim(ClaimTypes.NameIdentifier, userInfo.Id.ToString()),
                     new Claim(ClaimTypes.Email, userInfo.Email),
+                    new Claim("is_kyc", userInfo.IsKycVerified.ToString().ToLower())
                 }),
                 NotBefore = now.UtcDateTime,
                 IssuedAt = now.UtcDateTime,

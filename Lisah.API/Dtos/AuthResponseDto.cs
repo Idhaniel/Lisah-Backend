@@ -2,27 +2,23 @@
 {
     /// <summary>
     /// Response returned when user successfully signs in.
-    /// Contains access token and user details.
+    /// Contains access token and basic user details.
     /// </summary>
     public class AuthResponseDto
     {
-        /// <summary>
-        /// JWT access token used for authenticating subsequent requests.
-        /// </summary>
+        /// <summary>JWT access token. Send as <c>Authorization: Bearer &lt;token&gt;</c> on subsequent requests.</summary>
         public string Token { get; set; }
 
-        /// <summary>
-        /// Public information about the authenticated user.
-        /// </summary>
+        /// <summary>Public information about the authenticated user.</summary>
         public UserInfoDto User { get; set; }
     }
 
     /// <summary>
-    /// Represents basic information about a user.
+    /// Public identity details for a user. Returned in the sign-in response.
     /// </summary>
     /// <param name="Id">Unique identifier for the user.</param>
-    /// <param name="FirstName">User's first name.</param>
-    /// <param name="LastName">User's last name.</param>
-    /// <param name="Email">User's email address.</param>
-    public record UserInfoDto(int Id, string FirstName, string LastName, string Email);
+    /// <param name="Username">User's chosen display name.</param>
+    /// <param name="Email">User's verified email address.</param>
+    /// <param name="IsKycVerified">Whether the user has completed KYC. If false, the frontend should route to the KYC screen before allowing app access.</param>
+    public record UserInfoDto(int Id, string Username, string Email, bool IsKycVerified);
 }
