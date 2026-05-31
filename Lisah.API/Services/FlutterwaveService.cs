@@ -113,9 +113,8 @@ namespace Lisah.API.Services
             // reference: alphanumeric + hyphens, 6-42 chars
             var reference = $"va-{userId}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
 
-            // BVN note: currently passing plaintext. 
+            // BVN note: currently passing plaintext. for now sha in dev, just pass 11 digits. 
             // TODO: decrypt here once encryption is in place — e.g. _encryptionService.Decrypt(user.BvnHash)
-            // For testing you can pass any 11-digit number like "12345678901"
             var plainBvn = user.BVN; // swap this out when encryption is ready
 
 

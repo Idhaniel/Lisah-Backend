@@ -45,7 +45,7 @@ namespace Lisah.API.Services
 
         public async Task ProcessAsync(FlutterwaveWebhookDto payload)
         {
-            // Idempotency check — same webhook delivered twice is a no-op
+            // Idempotency check — same webhook delivered twice is a no-no
             var alreadyProcessed = await _db.WebhookEvents
                 .AnyAsync(x => x.WebhookId == payload.WebhookId
                             && x.Status == payload.Data.Status);

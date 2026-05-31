@@ -12,7 +12,7 @@
         public string AccountNumber { get; set; }
         public string AccountBankName { get; set; }
         public string Status { get; set; }              // "active" | "inactive"
-        public string Reference { get; set; }           // your tx ref
+        public string Reference { get; set; }           // the tx ref
         public string? CustomerReference { get; set; }  // ref customer sends as narration
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     }

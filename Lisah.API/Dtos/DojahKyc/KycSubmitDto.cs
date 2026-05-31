@@ -1,4 +1,6 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Lisah.API.Dtos.DojahKyc
 {
@@ -30,6 +32,93 @@ namespace Lisah.API.Dtos.DojahKyc
     /// <param name="LastName">Last name pulled from the BVN registry (source of truth).</param>
     /// <param name="KycVerified">Always true on a successful response.</param>
     public record KycResultDto(string Token, string FirstName, string LastName, bool KycVerified);
+
+    public class KycConfirmDto
+    {
+        [Required(ErrorMessage = "Reference ID is required.")]
+        public string ReferenceId { get; set; }
+    }
+
+    public class VerificationDetailsEntity
+    {
+        [JsonPropertyName("verification_status")] 
+        public string VerificationStatus { get; set; } // "Completed", "Ongoing", "Failed", "Pending", "Abandoned"
+
+        [JsonPropertyName("reference_id")] 
+        public string ReferenceId { get; set; }
+
+        [JsonPropertyName("metadata")] 
+        public JsonElement? Metadata { get; set; }
+
+        [JsonPropertyName("data")] 
+        public VerificationData Data { get; set; }
+    }
+
+    public class VerificationData
+    {
+        [JsonPropertyName("selfie")] 
+        public StatusWrapper Selfie { get; set; }
+
+        [JsonPropertyName("user_data")] 
+        public DataWrapper<UserDataPayload> UserData { get; set; }
+
+        [JsonPropertyName("government_data")]
+        public GovernmentData GovernmentData { get; set; }
+    }
+
+    public class StatusWrapper
+    {
+        [JsonPropertyName("status")] 
+        public bool Status { get; set; }
+
+        [JsonPropertyName("message")] 
+        public string Message { get; set; }
+    }
+    public class DataWrapper<T> 
+    { 
+        [JsonPropertyName("data")] 
+        public T Data { get; set; } 
+
+        [JsonPropertyName("status")] 
+        public bool Status { get; set; } 
+    }
+
+    public class UserDataPayload
+    {
+        [JsonPropertyName("first_name")] 
+        public string FirstName { get; set; }
+
+        [JsonPropertyName("last_name")] 
+        public string LastName { get; set; }
+    }
+
+    public class GovernmentData
+    {
+        [JsonPropertyName("data")] 
+        public GovernmentDataInner Data { get; set; }
+
+        [JsonPropertyName("status")] 
+        public bool Status { get; set; }
+    }
+
+    public class GovernmentDataInner
+    {
+        [JsonPropertyName("bvn")] 
+        public BvnWrapper Bvn { get; set; }
+    }
+
+    public class BvnWrapper 
+    { 
+        [JsonPropertyName("entity")] 
+        public BvnEntity Entity { get; set; } 
+    }
+
+    public class BvnEntity
+    {
+        [JsonPropertyName("bvn")] public string Bvn { get; set; }
+        [JsonPropertyName("first_name")] public string FirstName { get; set; }
+        [JsonPropertyName("last_name")] public string LastName { get; set; }
+    }
 
     /// <summary>
     /// Validates that an uploaded <see cref="IFormFile"/> has one of the allowed content types.

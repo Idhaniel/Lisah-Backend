@@ -41,6 +41,22 @@ namespace Lisah.API.Services
             return env.Entity;
         }
 
+        public async Task<VerificationDetailsEntity> GetVerificationByReferenceAsync(string referenceId)
+        {
+            var res = await _http.GetAsync($"/api/v1/kyc/verification?reference_id={Uri.EscapeDataString(referenceId)}");
+            var raw = await res.Content.ReadAsStringAsync();
+
+            if (!res.IsSuccessStatusCode)
+            {
+                // reuse the same error-mapping logic as PostAsync; or just throw a generic
+                throw new DojahException(res.StatusCode, null, "Couldn't fetch verification result. Please try again.");
+            }
+
+            var env = JsonSerializer.Deserialize<DojahEnvelope<VerificationDetailsEntity>>(raw,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return env!.Entity;
+        }
+
         private async Task<DojahEnvelope<T>> PostAsync<T>(string path, object body)
         {
             HttpResponseMessage res;
@@ -67,7 +83,7 @@ namespace Lisah.API.Services
                 string userMessage = (int)res.StatusCode switch
                 {
                     400 => dojahErr ?? "Invalid verification details.",
-                    401 => "Verification service authentication failed.",                          // your problem, not user's
+                    401 => "Verification service authentication failed.",                          // not user problem, its our own validation to dojah api failing
                     402 => "Verification service temporarily unavailable. Please try again later.", // Dojah balance
                     404 => dojahErr ?? "Verification details not found.",
                     424 => "Verification provider is temporarily unavailable.",                    // Dojah upstream
@@ -77,11 +93,8 @@ namespace Lisah.API.Services
                 };
                 throw new DojahException(res.StatusCode, dojahErr, userMessage);
             }
-            Console.WriteLine($"[Dojah {path}] {raw}");
             return JsonSerializer.Deserialize<DojahEnvelope<T>>(raw, JsonOpts)!;
         }
-
-
     }
 
 }

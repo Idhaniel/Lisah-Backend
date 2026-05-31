@@ -344,7 +344,7 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
         public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request)
         {
-            // FIX: normalize email for the lookup (was missing — would miss matches on case/whitespace differences)
+            // normalize email
             var email = request.Email.Trim().ToLower();
 
             var user = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email == request.Email);

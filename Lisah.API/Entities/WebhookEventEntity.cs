@@ -3,9 +3,9 @@
     public class WebhookEventEntity
     {
         public int Id { get; set; }
-        public string WebhookId { get; set; }   // Flutterwave's "id" field e.g. wbk_xxx
-        public string Type { get; set; }        // e.g. "charge.completed"
-        public string Status { get; set; }      // the data.status at time of processing
+        public string WebhookId { get; set; }   
+        public string Type { get; set; }        
+        public string Status { get; set; }      
         public DateTime ProcessedAt { get; set; } = DateTime.UtcNow;
     }
 }

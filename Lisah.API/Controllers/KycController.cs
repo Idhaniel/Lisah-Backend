@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using static Org.BouncyCastle.Math.EC.ECCurve;
 
@@ -36,7 +37,7 @@ namespace Lisah.API.Controllers
         }
 
         /// <summary>
-        /// Submit BVN and selfie for KYC verification.
+        /// Submit BVN and selfie for KYC verification directly (No Dojah widget).
         /// </summary>
         /// <remarks>
         /// Sent as <c>multipart/form-data</c>. Performs two checks against Dojah:
@@ -77,7 +78,7 @@ namespace Lisah.API.Controllers
             }
                 
 
-            // if (!user.IsPhoneVerified)   // uncomment once you add the column
+            // if (!user.IsPhoneVerified)   // incase we do phone verification
             //     return BadRequest(new ErrorResponseDto<string> { Errors = "Verify your phone first", StatusCode = 400 });
 
             if (user.IsKycVerified)
@@ -158,6 +159,94 @@ namespace Lisah.API.Controllers
                     ? StatusCodes.Status503ServiceUnavailable
                     : StatusCodes.Status400BadRequest;
 
+                return StatusCode(status, new ErrorResponseDto<string> { Errors = ex.Message, StatusCode = status });
+            }
+        }
+
+        /// <summary>
+        /// Confirm a KYC verification compltede via Dojah widget. Takes the reference_id returned by the widget's onSuccess callback
+        /// </summary>
+        /// <param name="request"></param>
+        /// <returns></returns>
+        [HttpPost("confirm")]
+        [ProducesResponseType(typeof(SuccessResponseDto<KycResultDto>), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status503ServiceUnavailable)]
+        public async Task<ActionResult<ApiResponseDto>> ConfirmKyc([FromBody] KycConfirmDto request)
+        {
+            var idClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (!int.TryParse(idClaim, out var userId))
+                return Unauthorized(new ErrorResponseDto<string> { Errors = "Invalid token", StatusCode = StatusCodes.Status401Unauthorized });
+
+            var user = await dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId);
+            if (user is null)
+                return BadRequest(new ErrorResponseDto<string> { Errors = "User not found", StatusCode = StatusCodes.Status400BadRequest });
+
+            if (!user.IsEmailVerified)
+                return BadRequest(new ErrorResponseDto<string> { Errors = "Verify your email first", StatusCode = StatusCodes.Status400BadRequest });
+
+            if (user.IsKycVerified)
+                return BadRequest(new ErrorResponseDto<string> { Errors = "KYC already completed", StatusCode = StatusCodes.Status400BadRequest });
+
+            // Dev bypass (same as before, just no selfie to pretend about)
+            if (_config.GetValue<bool>("Dojah:BypassChecks"))
+            {
+                _logger.LogWarning("DOJAH BYPASS — accepting KYC for user {UserId}", userId);
+                user.FirstName = "Test"; user.LastName = "User"; user.IsKycVerified = true;
+                await dbContext.SaveChangesAsync();
+                var bypassToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
+                return Ok(new SuccessResponseDto<KycResultDto>
+                {
+                    Data = new KycResultDto(bypassToken, user.FirstName, user.LastName, true),
+                    StatusCode = StatusCodes.Status200OK
+                });
+            }
+
+            try
+            {
+                var verification = await _dojahService.GetVerificationByReferenceAsync(request.ReferenceId);
+
+                // SECURITY: confirm this reference_id belongs to this user.
+                // The frontend will pass user_id in widget metadata. we verify it matches.
+                var metaUserId = verification.Metadata?.TryGetProperty("user_id", out var v) == true ? v.GetString() : null;
+                if (metaUserId != userId.ToString())
+                {
+                    _logger.LogWarning("Reference {Ref} metadata user_id {Meta} doesn't match JWT user {User}", request.ReferenceId, metaUserId, userId);
+                    return BadRequest(new ErrorResponseDto<string> { Errors = "Invalid verification reference.", StatusCode = StatusCodes.Status400BadRequest });
+                }
+
+                if (!string.Equals(verification.VerificationStatus, "Completed", StringComparison.OrdinalIgnoreCase))
+                    return BadRequest(new ErrorResponseDto<string> { Errors = $"Verification status is '{verification.VerificationStatus}'.", StatusCode = StatusCodes.Status400BadRequest });
+
+                if (verification.Data?.Selfie?.Status != true)
+                    return BadRequest(new ErrorResponseDto<string> { Errors = "Selfie/liveness verification failed.", StatusCode = StatusCodes.Status400BadRequest });
+
+                if (verification.Data?.GovernmentData?.Status != true)
+                    return BadRequest(new ErrorResponseDto<string> { Errors = "Government ID verification failed.", StatusCode = StatusCodes.Status400BadRequest });
+
+                // BVN is source of truth; fall back to user_data if BVN entity is missing
+                var bvnEntity = verification.Data?.GovernmentData?.Data?.Bvn?.Entity;
+                var userPayload = verification.Data?.UserData?.Data;
+
+                user.FirstName = bvnEntity?.FirstName ?? userPayload?.FirstName ?? "";
+                user.LastName = bvnEntity?.LastName ?? userPayload?.LastName ?? "";
+                user.BVN = bvnEntity?.Bvn;
+                user.IsKycVerified = true;
+                await dbContext.SaveChangesAsync();
+
+                var freshToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
+                return Ok(new SuccessResponseDto<KycResultDto>
+                {
+                    Data = new KycResultDto(freshToken, user.FirstName, user.LastName, true),
+                    StatusCode = StatusCodes.Status200OK
+                });
+            }
+            catch (DojahException ex)
+            {
+                var status = (int)ex.StatusCode is 402 or 424 or >= 500 or 0
+                    ? StatusCodes.Status503ServiceUnavailable
+                    : StatusCodes.Status400BadRequest;
                 return StatusCode(status, new ErrorResponseDto<string> { Errors = ex.Message, StatusCode = status });
             }
         }

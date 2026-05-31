@@ -57,7 +57,6 @@ namespace Lisah.API.Controllers
             }
             catch (InvalidOperationException ex)
             {
-                // known business logic failures (not KYC'd, Flutterwave rejection, etc.)
                 return BadRequest(new ErrorResponseDto<string>
                 {
                     Errors = ex.Message,
