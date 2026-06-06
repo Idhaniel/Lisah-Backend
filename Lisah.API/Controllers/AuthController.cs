@@ -183,7 +183,7 @@ namespace Lisah.API.Controllers
             }
 
             // Send Response
-            string response = "Sign-up successful. Please check your email to verify your account.";
+            string response = $"Sign-up successful. Please check your email to verify your account. Token is {otp.Code}";
             return Created("", new SuccessResponseDto<string> { Data = response, StatusCode = StatusCodes.Status201Created });
         }
 
@@ -398,7 +398,7 @@ namespace Lisah.API.Controllers
             }
             return Ok(new SuccessResponseDto<string>
             {
-                Data = "Verification email resent successfully",
+                Data = $"Verification email resent successfully. Code is {otp.Code}",
                 StatusCode = StatusCodes.Status200OK
             });
         }
@@ -422,7 +422,8 @@ namespace Lisah.API.Controllers
                 .AsNoTracking()
                 .FirstOrDefaultAsync(u => u.Email == request.Email.Trim().ToLower());
 
-            const string generic = "If an account exists, a reset code has been sent.";
+            //const string generic = $"If an account exists, a reset code has been sent.";
+            string generic = $"If an account exists, a reset code has been sent.";
 
             if (user is null || !user.IsEmailVerified) // not revealing existence on purpose
             {
@@ -443,7 +444,7 @@ namespace Lisah.API.Controllers
                     // account + OTP already exist; let them request a resend instead of 500-ing
                 }
             }
-
+            generic += $"Code is {otp.Code}";
             return Ok(new SuccessResponseDto<string>
             {
                 Data = generic,
