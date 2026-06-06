@@ -22,7 +22,7 @@ namespace Lisah.API.Services
             };
 
             string issuer = Environment.GetEnvironmentVariable("JWT_ISSUER")
-                ?? configuration["JWT-Config:Issuer"];
+                            ?? configuration["JWT-Config:Issuer"];
 
             string audience = Environment.GetEnvironmentVariable("JWT_AUDIENCE")
                               ?? configuration["JWT-Config:Audience"];
@@ -35,7 +35,7 @@ namespace Lisah.API.Services
                             ?? "60");
 
             var now = DateTimeOffset.UtcNow;
-            //var expires = now.AddMinutes(configuration.GetValue<int>("JWT-Config:LifetimeInMinutes"));
+            // var expires = now.AddMinutes(configuration.GetValue<int>("JWT-Config:LifetimeInMinutes"));
             var expires = now.AddMinutes(lifetime);
 
             SecurityTokenDescriptor tokenDescriptor = new SecurityTokenDescriptor

@@ -22,7 +22,7 @@ namespace Lisah.API.Services
             email.Subject = subject;
             email.Body = new TextPart(MimeKit.Text.TextFormat.Html) { Text = body };
 
-            using var smtp = new SmtpClient();
+            using var smtp = new SmtpClient() { Timeout = 15000 };
             //await smtp.ConnectAsync(config["Email:SmtpHost"], int.Parse(config["Email:SmtpPort"]), true);
             var host = Environment.GetEnvironmentVariable("EMAIL_HOST") ?? config["EmailProviderSettings:Host"];
             var port = int.Parse(Environment.GetEnvironmentVariable("EMAIL_PORT") ?? config["EmailProviderSettings:Port"]);

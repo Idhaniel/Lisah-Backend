@@ -142,7 +142,7 @@ namespace Lisah.API.Controllers
         [HttpPost("signup")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status201Created)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status409Conflict)]
-        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request)
+        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request, ILogger logger)
         {
             request.Email = request.Email.Trim().ToLower();
             // Check if existing user on database
@@ -168,7 +168,16 @@ namespace Lisah.API.Controllers
 
             var otp = await otpService.CreateAsync(user.Id, OtpPurpose.EmailVerification);
 
-            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
+            try
+            {
+                await emailService.SendAsync(user.Email, "Verify your email",
+                    $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Verification email failed to send for {Email}", user.Email);
+                // account + OTP already exist; let them request a resend instead of 500-ing
+            }
 
             // Send Response
             string response = "Sign-up successful. Please check your email to verify your account.";
@@ -342,7 +351,7 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request)
+        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request, ILogger logger)
         {
             // normalize email
             var email = request.Email.Trim().ToLower();
@@ -375,8 +384,15 @@ namespace Lisah.API.Controllers
                     StatusCode = StatusCodes.Status400BadRequest
                 });
             }
-
-            await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
+            try
+            {
+                await emailService.SendAsync(user.Email, "Verify your email", $"Your verification code is: {otp.Code}. It expires in 10 minutes.");
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Verification email failed to send for {Email}", user.Email);
+                // account + OTP already exist; let them request a resend instead of 500-ing
+            }
             return Ok(new SuccessResponseDto<string>
             {
                 Data = "Verification email resent successfully",
@@ -396,7 +412,7 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request)
+        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request, ILogger logger)
         {
             // Check if existing user on database
             var user = await dbContext.Users
@@ -414,7 +430,15 @@ namespace Lisah.API.Controllers
 
             if(otp.Success)
             {
-                await emailService.SendAsync(user.Email, "Reset your password", $"Your password reset code is : {otp.Code}. It expires in 15 minutes. If this wasn't you, ignore this email");
+                try
+                {
+                    await emailService.SendAsync(user.Email, "Reset your password", $"Your password reset code is : {otp.Code}. It expires in 15 minutes. If this wasn't you, ignore this email");
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Password reset mail failed to send for {Email}", user.Email);
+                    // account + OTP already exist; let them request a resend instead of 500-ing
+                }
             }
 
             return Ok(new SuccessResponseDto<string>
