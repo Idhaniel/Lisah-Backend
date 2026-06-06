@@ -23,6 +23,7 @@ namespace Lisah.API.Controllers
         private readonly LisahDbContext dbContext;
         private readonly IEmailService emailService;
         private readonly OtpService otpService;
+        private readonly ILogger<AuthController> logger;
 
         // Register Services via DI
         public AuthController(
@@ -30,7 +31,8 @@ namespace Lisah.API.Controllers
             LisahDbContext _dbContext,
             JwtService _jwtService,
             IEmailService _emailService,
-            OtpService _otpService
+            OtpService _otpService,
+            ILogger<AuthController> _logger
             )
         {
             passwordHandler = _passwordHandler;
@@ -38,6 +40,7 @@ namespace Lisah.API.Controllers
             jwtService = _jwtService;
             emailService = _emailService;
             otpService = _otpService;
+            logger = _logger;
         }
 
         /// <summary>
@@ -142,7 +145,7 @@ namespace Lisah.API.Controllers
         [HttpPost("signup")]
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status201Created)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status409Conflict)]
-        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request, ILogger logger)
+        public async Task<ActionResult<ApiResponseDto>> SignUp([FromBody] SignUpDto request)
         {
             request.Email = request.Email.Trim().ToLower();
             // Check if existing user on database
@@ -351,7 +354,7 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request, ILogger logger)
+        public async Task<ActionResult<ApiResponseDto>> ResendVerification([FromBody] ResendVerificationDto request)
         {
             // normalize email
             var email = request.Email.Trim().ToLower();
@@ -412,7 +415,7 @@ namespace Lisah.API.Controllers
         [ProducesResponseType(typeof(SuccessResponseDto<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(typeof(ErrorResponseDto<string>), StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request, ILogger logger)
+        public async Task<ActionResult<ApiResponseDto>> ForgotPassword([FromBody] ForgotPasswordDto request)
         {
             // Check if existing user on database
             var user = await dbContext.Users
