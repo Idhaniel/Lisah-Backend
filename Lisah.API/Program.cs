@@ -1,24 +1,33 @@
 using Lisah.API.Data;
-using Lisah.API.Dtos.Flutterwave;
+using Lisah.API.Integrations.Dojah;
+using Lisah.API.Integrations.Flutterwave;
+using Lisah.API.Integrations.Flutterwave.Dtos;
+using Lisah.API.Integrations.Quidax;
 using Lisah.API.Interfaces;
 using Lisah.API.Services;
+using Lisah.API.Utilities;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Scalar.AspNetCore;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 Microsoft.IdentityModel.Logging.IdentityModelEventSource.ShowPII = true;
+
+
 // Temporarily unconfigure the 20 seconds request timeout for debugging purposes.
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
     serverOptions.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(2);
     serverOptions.Limits.RequestHeadersTimeout = TimeSpan.FromMinutes(2);
 });
+
 
 // Add services to the container.
 
@@ -71,18 +80,16 @@ builder.Services.AddDbContext<LisahDbContext>(options =>
     options.UseNpgsql(
         Environment.GetEnvironmentVariable("DB_CONNECTION")
         ?? builder.Configuration.GetConnectionString("LisahDatabase"));
+    options.AddInterceptors(new LedgerImmutabilityInterceptor());
 });
-
-builder.Services.Configure<FlutterwaveOptions>(
-    builder.Configuration.GetSection("Flutterwave")
-);
 
 // Helper Services
 builder.Services.AddScoped<PasswordHandlerService>();
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<OtpService>();
+builder.Services.AddScoped<WalletLedgerService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
-builder.Services.AddScoped<IFlutterwaveWebhookService, FlutterwaveWebhookService>();
+builder.Services.AddSingleton<BvnProtector>();
 
 builder.Services.AddControllers();
 
@@ -117,13 +124,46 @@ builder.Services.AddSwaggerGen(options =>
     }
 });
 
+// Htto Clients Configuration
+// DOJAH
+builder.Services.AddHttpClient<DojahService>();
+
+
+// FLUTTTERWAVE
+builder.Services.Configure<FlutterwaveOptions>(
+    builder.Configuration.GetSection(FlutterwaveOptions.SectionName)
+);
 builder.Services.AddHttpClient<FlutterwaveService>((sp, client)=>
 {
     var config = sp.GetRequiredService<IOptions<FlutterwaveOptions>>().Value;
     client.BaseAddress = new Uri(config.BaseUrl);
+    client.DefaultRequestHeaders.Authorization =  new AuthenticationHeaderValue("Bearer", config.SecretKey);
+    client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Lisah/1.0");
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).AddStandardResilienceHandler(options =>
+{
+    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(30);
+    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(60);
 });
 
-builder.Services.AddHttpClient<DojahService>();
+
+// QUIDAX
+builder.Services.Configure<QuidaxOptions>(builder.Configuration.GetSection(QuidaxOptions.SectionName));
+builder.Services.AddHttpClient<QuidaxService>((sp, client) =>
+{
+    var config = sp.GetRequiredService<IOptions<QuidaxOptions>>().Value;
+    client.BaseAddress = new Uri(config.BaseUrl);
+    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiKey);
+    client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Lisah/1.0");   // same WAF lesson as Flutterwave
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).AddStandardResilienceHandler(options =>
+{
+    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(30);
+    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(60);
+});
+
 
 // CORS 
 builder.Services.AddCors(options =>

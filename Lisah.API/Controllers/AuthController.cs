@@ -1,10 +1,6 @@
-﻿using BCrypt.Net;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Cryptography;
-using Lisah.API.Utilities;
 using Lisah.API.Interfaces;
 using Lisah.API.Services;
 using Lisah.API.Dtos;

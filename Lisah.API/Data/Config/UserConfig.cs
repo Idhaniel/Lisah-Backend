@@ -1,10 +1,11 @@
 ﻿using Lisah.API.Entities;
+using Lisah.API.Utilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Lisah.API.Data.Config
 {
-    public class UserConfig : IEntityTypeConfiguration<UserEntity>
+    public class UserConfig(BvnProtector protector) : IEntityTypeConfiguration<UserEntity>
     {
         public void Configure(EntityTypeBuilder<UserEntity> builder)
         {
@@ -19,6 +20,8 @@ namespace Lisah.API.Data.Config
             builder.Property(u => u.Email).IsRequired();
 
             builder.Property(u => u.Password).IsRequired();
+
+            builder.Property(u => u.BVN).HasConversion(v => protector.Encrypt(v), v => protector.Decrypt(v));
         }
     }
 }

@@ -1,22 +1,28 @@
 ﻿using Lisah.API.Entities;
 using Lisah.API.Data.Config;
 using Microsoft.EntityFrameworkCore;
+using Lisah.API.Utilities;
 
 namespace Lisah.API.Data
 {
-    public class LisahDbContext(DbContextOptions<LisahDbContext> options) : DbContext(options)
+    public sealed class LisahDbContext(DbContextOptions<LisahDbContext> options, BvnProtector protector) : DbContext(options)
     {
+        private readonly BvnProtector _protector = protector;
         public DbSet<UserEntity> Users { get; set; }
         public DbSet<OneTimeCode> OneTimeCodes { get; set; }
         public DbSet<RefreshTokenEntity> RefreshTokens { get; set; }
         public DbSet<WalletEntity> Wallets { get; set; }
-        public DbSet<VirtualAccountEntity> VirtualAccounts { get; set; }
-        public DbSet<TransactionEntity> Transactions { get; set; }
-        public DbSet<WebhookEventEntity>  WebhookEvents { get; set; }
+        public DbSet<LedgerEntryEntity> Ledger { get; set;  }
+        public DbSet<QuidaxAccountEntity> QuidaxAccounts { get; set; }
+        public DbSet<CryptoTradeEntity> CryptoTrades { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.ApplyConfiguration(new UserConfig());
+            modelBuilder.ApplyConfiguration(new UserConfig(_protector));
+            modelBuilder.ApplyConfiguration(new WalletConfig());
+            modelBuilder.ApplyConfiguration(new LedgerEntryConfig());
+            modelBuilder.ApplyConfiguration(new QuidaxAccountConfig());
+            modelBuilder.ApplyConfiguration(new CryptoTradeConfig());
         }
     }    
 }

@@ -1,8 +1,9 @@
 ﻿using Lisah.API.Data;
 using Lisah.API.Dtos;
-using Lisah.API.Dtos.DojahKyc;
-using Lisah.API.Exceptions;
+using Lisah.API.Integrations.Dojah;
+using Lisah.API.Integrations.Dojah.Dtos;
 using Lisah.API.Services;
+using Lisah.API.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,17 +23,19 @@ namespace Lisah.API.Controllers
     public class KycController : ControllerBase
     {
         private readonly DojahService _dojahService;
+        private readonly BvnProtector _bvnProtector;
         private readonly JwtService _jwtService;
         private readonly LisahDbContext dbContext;
         private readonly ILogger<KycController> _logger;
         private readonly IConfiguration _config;
 
-        public KycController(DojahService dojahService, LisahDbContext _dbContext, JwtService jwtService, ILogger<KycController> logger, IConfiguration config)
+        public KycController(DojahService dojahService, LisahDbContext _dbContext, JwtService jwtService, ILogger<KycController> logger, IConfiguration config, BvnProtector bvnProtector)
         {
             _dojahService = dojahService;
             dbContext = _dbContext;
             _jwtService = jwtService;
             _logger = logger;
+            _bvnProtector = bvnProtector;
             _config = config;
         }
 
@@ -109,6 +112,7 @@ namespace Lisah.API.Controllers
                 user.FirstName = "Test";
                 user.LastName = "User";
                 user.BVN = request.Bvn;
+                user.BvnHash = _bvnProtector.Hash(request.Bvn);
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
 
@@ -141,7 +145,8 @@ namespace Lisah.API.Controllers
                 // 3) BVN is source of truth
                 user.FirstName = bvn.FirstName;
                 user.LastName = bvn.LastName;
-                user.BVN = request.Bvn;          //  encrypt later
+                user.BVN = request.Bvn;
+                user.BvnHash = _bvnProtector.Hash(request.Bvn);
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
 

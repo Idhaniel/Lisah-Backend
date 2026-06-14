@@ -20,6 +20,7 @@ namespace Lisah.API.Entities
         //public bool IsVerified { get; set; }
         public bool IsKycVerified { get; set; }
         public string? BVN { get; set; }
+        public string? BvnHash { get; set; }
         public string? FlutterwaveCustomerId { get; set; }
     }
 }
