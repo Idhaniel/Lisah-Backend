@@ -34,7 +34,17 @@ namespace Lisah.API.Controllers
             _logger = logger;
         }
 
-        // GET /api/crypto/wallets -> the user's crypto balances held at Quidax.
+        /// <summary>
+        /// List the signed-in user's crypto holdings.
+        /// </summary>
+        /// <remarks>
+        /// Returns the user's Quidax crypto wallets with a positive balance, including each asset's value in the
+        /// account's reference currency. Zero-balance and fiat wallets are omitted. The user's Quidax sub-account
+        /// is created on first call if it doesn't already exist.
+        /// </remarks>
+        /// <response code="200">Holdings returned (possibly an empty list).</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpGet("wallets")]
         public async Task<ActionResult<ApiResponseDto>> GetCryptoWallets(CancellationToken ct)
         {
@@ -68,6 +78,18 @@ namespace Lisah.API.Controllers
         }
 
         // POST /api/crypto/buy/quote   { "coin": "btc", "amount": 50000 }  (amount in NGN)
+        /// <summary>
+        /// Get a quote to buy crypto with naira.
+        /// </summary>
+        /// <remarks>
+        /// Returns a locked exchange rate for spending <c>amount</c> NGN on the chosen coin, valid for ~15
+        /// seconds. No money moves and nothing is reserved — the quote is recorded so it can be confirmed via
+        /// <c>buy/confirm</c> before it expires.
+        /// </remarks>
+        /// <response code="200">Quote returned. Includes quotationId, you-pay/you-receive amounts, and expiry.</response>
+        /// <response code="400">Invalid coin or non-positive amount.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpPost("buy/quote")]
         public Task<ActionResult<ApiResponseDto>> BuyQuote([FromBody] TradeQuoteDto request, CancellationToken ct)
         {
@@ -75,6 +97,17 @@ namespace Lisah.API.Controllers
         }
 
         // POST /api/crypto/sell/quote  { "coin": "btc", "amount": 0.001 } (amount in COIN)
+        /// <summary>
+        /// Get a quote to sell crypto for naira.
+        /// </summary>
+        /// <remarks>
+        /// Returns a locked exchange rate for selling <c>amount</c> of the chosen coin, valid for ~15 seconds.
+        /// No money moves and nothing is reserved — confirm it via <c>sell/confirm</c> before it expires.
+        /// </remarks>
+        /// <response code="200">Quote returned. Includes quotationId, you-pay/you-receive amounts, and expiry.</response>
+        /// <response code="400">Invalid coin or non-positive amount.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpPost("sell/quote")]
         public Task<ActionResult<ApiResponseDto>> SellQuote([FromBody] TradeQuoteDto request, CancellationToken ct)
         {
@@ -82,6 +115,19 @@ namespace Lisah.API.Controllers
         }
 
         // POST /api/crypto/buy/confirm    { "quotationId": "sg23ypz5" }
+        /// <summary>
+        /// Confirm a buy quote and execute the purchase.
+        /// </summary>
+        /// <remarks>
+        /// Reserves the user's naira in our ledger, then executes the swap. Returns immediately with a
+        /// <c>processing</c> status — the purchase settles asynchronously and the user's crypto balance updates
+        /// once the provider confirms by webhook. Confirming an expired or already-actioned quote is safe: it
+        /// returns the quote's current state without charging twice.
+        /// </remarks>
+        /// <response code="200">Confirmation accepted and processing (or the quote's existing state if already actioned).</response>
+        /// <response code="400">Quote not found, side mismatch, missing quotationId, no NGN wallet, or insufficient balance.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable; any reservation was released.</response>
         [HttpPost("buy/confirm")]
         public Task<ActionResult<ApiResponseDto>> BuyConfirm([FromBody] TradeConfirmDto request, CancellationToken ct)
         {
@@ -89,6 +135,18 @@ namespace Lisah.API.Controllers
         }
 
         // POST /api/crypto/sell/confirm   { "quotationId": "sg23ypz5" }
+        /// <summary>
+        /// Confirm a sell quote and execute the sale.
+        /// </summary>
+        /// <remarks>
+        /// Executes the swap from crypto to naira. Returns immediately with a <c>processing</c> status — the sale
+        /// settles asynchronously and the naira proceeds are credited to the user's wallet once the provider
+        /// confirms by webhook. Confirming an expired or already-actioned quote is safe and won't double-process.
+        /// </remarks>
+        /// <response code="200">Confirmation accepted and processing (or the quote's existing state if already actioned).</response>
+        /// <response code="400">Quote not found, side mismatch, or missing quotationId.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpPost("sell/confirm")]
         public Task<ActionResult<ApiResponseDto>> SellConfirm([FromBody] TradeConfirmDto request, CancellationToken ct)
         {

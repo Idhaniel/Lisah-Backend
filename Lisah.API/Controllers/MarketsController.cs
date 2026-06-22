@@ -25,7 +25,18 @@ namespace Lisah.API.Controllers
             _logger = logger;
         }
 
-        // GET /api/markets  -> tickers for fiat markets (e.g. all *ngn pairs), shaped for display.
+        /// <summary>
+        /// List tradeable markets with live prices.
+        /// </summary>
+        /// <remarks>
+        /// Returns ticker data (last, buy, sell, high, low, 24h change, volume) for every market quoted in the
+        /// given currency, sorted by volume. Defaults to the platform fiat (NGN); pass <c>quote</c> to switch
+        /// (e.g. <c>usdt</c> for crypto-to-crypto pairs).
+        /// </remarks>
+        /// <param name="quote">Quote currency to filter by, lowercase. Defaults to the platform fiat.</param>
+        /// <response code="200">Markets returned.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpGet]
         public async Task<ActionResult<ApiResponseDto>> GetMarkets([FromQuery] string? quote, CancellationToken ct)
         {
@@ -45,7 +56,16 @@ namespace Lisah.API.Controllers
             catch (QuidaxException ex) { return MapError(ex); }
         }
 
-        // GET /api/markets/supported -> the coins a user can buy/sell against the fiat.
+        /// <summary>
+        /// List the coins a user can buy or sell.
+        /// </summary>
+        /// <remarks>
+        /// Returns the supported assets quoted against the platform fiat, each with its symbol and latest price,
+        /// suitable for populating a coin picker.
+        /// </remarks>
+        /// <response code="200">Supported coins returned.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpGet("supported")]
         public async Task<ActionResult<ApiResponseDto>> GetSupported(CancellationToken ct)
         {
@@ -74,7 +94,17 @@ namespace Lisah.API.Controllers
             catch (QuidaxException ex) { return MapError(ex); }
         }
 
-        // GET /api/markets/{market}  e.g. btcngn
+        /// <summary>
+        /// Get live prices for a single market.
+        /// </summary>
+        /// <remarks>
+        /// Returns ticker data for one market pair, e.g. <c>btcngn</c>. The market id is case-insensitive.
+        /// </remarks>
+        /// <param name="market">Market pair id, e.g. <c>btcngn</c>.</param>
+        /// <response code="200">Market returned.</response>
+        /// <response code="404">No market with that id.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
         [HttpGet("{market}")]
         public async Task<ActionResult<ApiResponseDto>> GetMarket(string market, CancellationToken ct)
         {

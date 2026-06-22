@@ -34,7 +34,20 @@ namespace Lisah.API.Controllers
             _logger = logger;
         }
 
-        // POST /api/wallets   body: { "currency": "NGN" | "USD" }
+        /// <summary>
+        /// Create an NGN or USD wallet for the signed-in user.
+        /// </summary>
+        /// <remarks>
+        /// For <c>NGN</c>, this provisions a Flutterwave payout subaccount (PSA) with a dedicated virtual
+        /// account number the user can fund by bank transfer. <c>USD</c> is self-managed (no provider account).
+        /// The wallet row is claimed in our database before the provider is called, so concurrent requests can
+        /// never create a duplicate or an orphaned subaccount. Most users are provisioned automatically at KYC;
+        /// this endpoint is the manual/fallback path.
+        /// </remarks>
+        /// <response code="200">Wallet created. Returns the account number and bank for NGN.</response>
+        /// <response code="400">Unsupported currency, KYC incomplete, or the wallet already exists.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Flutterwave was unavailable; no wallet was created. Safe to retry.</response>
         [HttpPost]
         public async Task<ActionResult<ApiResponseDto>> CreateWallet([FromBody] CreateWalletDto request, CancellationToken ct)
         {
@@ -127,7 +140,17 @@ namespace Lisah.API.Controllers
             }
         }
 
-        // GET /api/wallets/{currency}/balance
+        /// <summary>
+        /// Get the user's wallet balance for a currency.
+        /// </summary>
+        /// <remarks>
+        /// Returns our own ledger balance, which is the authoritative figure — no provider round-trip is made.
+        /// The currency is case-insensitive.
+        /// </remarks>
+        /// <param name="currency">Wallet currency, e.g. <c>NGN</c> or <c>USD</c>.</param>
+        /// <response code="200">Balance returned.</response>
+        /// <response code="400">The user has no wallet in that currency.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
         [HttpGet("{currency}/balance")]
         public async Task<ActionResult<ApiResponseDto>> GetBalance(string currency, CancellationToken ct)
         {
@@ -151,8 +174,19 @@ namespace Lisah.API.Controllers
             });
         }
 
-        // POST /api/wallets/deposit/card  body: { amount, currency }
-        // Returns a hosted checkout link. The wallet is credited only after the verified webhook.
+        /// <summary>
+        /// Start a card deposit and get a hosted checkout link.
+        /// </summary>
+        /// <remarks>
+        /// Creates a Flutterwave hosted (card-only) checkout and returns its <c>paymentLink</c> plus the
+        /// transaction <c>reference</c>. The wallet is <b>not</b> credited here — the credit is posted only
+        /// after the payment is confirmed and verified via webhook, so a user who abandons checkout is never
+        /// charged in our ledger.
+        /// </remarks>
+        /// <response code="200">Checkout created. Returns paymentLink and reference.</response>
+        /// <response code="400">Non-positive amount, unsupported currency, or no wallet in that currency.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Flutterwave was unavailable. Safe to retry.</response>
         [HttpPost("deposit/card")]
         public async Task<ActionResult<ApiResponseDto>> StartCardDeposit([FromBody] CardDepositDto request, CancellationToken ct)
         {
@@ -207,7 +241,19 @@ namespace Lisah.API.Controllers
             catch (FlutterwaveException ex) { return MapFlutterwaveError(ex); }
         }
 
-        // POST /api/wallets/withdraw
+        /// <summary>
+        /// Withdraw funds from a wallet to a bank account.
+        /// </summary>
+        /// <remarks>
+        /// The amount is reserved in our ledger first (an atomic, balance-guarded hold) before the transfer is
+        /// requested at Flutterwave — this is the gate that prevents double-spend. The final outcome arrives by
+        /// webhook: a confirmed transfer settles the hold, a failed one reverses it. NGN debits the user's PSA;
+        /// USD is sent as an international transfer and requires beneficiary details in <c>Meta</c>.
+        /// </remarks>
+        /// <response code="200">Withdrawal accepted and processing. Returns the reference and status.</response>
+        /// <response code="400">Non-positive amount, no wallet in that currency, or insufficient balance.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Flutterwave rejected the transfer upstream; the reservation was released.</response>
         [HttpPost("withdraw")]
         public async Task<ActionResult<ApiResponseDto>> Withdraw([FromBody] WithdrawDto request, CancellationToken ct)
         {
@@ -278,6 +324,17 @@ namespace Lisah.API.Controllers
         }
 
 
+        /// <summary>
+        /// List all payout subaccounts on the Flutterwave account. Admin/diagnostic use.
+        /// </summary>
+        /// <remarks>
+        /// <b>Warning:</b> this returns every customer's subaccount on the platform, not just the caller's, and
+        /// currently passes the raw provider response through. Restrict it to an admin role before exposing it,
+        /// or replace it with a query of the caller's own wallets.
+        /// </remarks>
+        /// <response code="200">Subaccounts returned.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="500">Unexpected error fetching subaccounts.</response>
         [HttpGet]
         public async Task<IActionResult> GetAllWallets()
         {
@@ -315,6 +372,17 @@ namespace Lisah.API.Controllers
             }
         }
 
+        /// <summary>
+        /// Simulate funding a wallet (Flutterwave test mode only).
+        /// </summary>
+        /// <remarks>
+        /// Calls Flutterwave's mock funding endpoint to credit a PSA in <b>test mode</b>. It does not move real
+        /// money and is not guaranteed to fire the funding webhook, so it will not update the user's ledger
+        /// balance. Use the simulated <c>transfer.completed</c> webhook to exercise the real crediting path.
+        /// </remarks>
+        /// <response code="200">Mock funding submitted.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="500">Unexpected error during mock funding.</response>
         [HttpPost("fund")]
         public async Task<IActionResult> FundCustomerWallet([FromBody] FundCustomerWalletDto request)
         {
