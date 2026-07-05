@@ -22,6 +22,159 @@ namespace Lisah.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Lisah.API.Entities.AssetLockEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("AssetType")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime>("LockedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<decimal>("Quantity")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.Property<DateTime?>("ReleasedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Source")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("UnlockAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "AssetType", "Symbol", "Status");
+
+                    b.ToTable("AssetLocks", (string)null);
+                });
+
+            modelBuilder.Entity("Lisah.API.Entities.CryptoOrderEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal?>("AvgPrice")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.Property<string>("BaseUnit")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DoneAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("ExecutedVolume")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.Property<decimal>("FiatHold")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("LockDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Market")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("OrderId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("OrderType")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("Price")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.Property<string>("QuidaxUserId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("QuoteUnit")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<string>("Reference")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("SettlementTransferId")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Volume")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrderId")
+                        .IsUnique();
+
+                    b.HasIndex("Reference")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CryptoOrders", (string)null);
+                });
+
             modelBuilder.Entity("Lisah.API.Entities.CryptoTradeEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -50,6 +203,9 @@ namespace Lisah.Migrations
                         .HasMaxLength(12)
                         .HasColumnType("character varying(12)");
 
+                    b.Property<int?>("LockDays")
+                        .HasColumnType("integer");
+
                     b.Property<string>("QuidaxUserId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -67,6 +223,9 @@ namespace Lisah.Migrations
                         .IsRequired()
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
+
+                    b.Property<string>("SettlementTransferId")
+                        .HasColumnType("text");
 
                     b.Property<int>("Side")
                         .HasColumnType("integer");
@@ -95,8 +254,7 @@ namespace Lisah.Migrations
                         .IsUnique();
 
                     b.HasIndex("SwapId")
-                        .IsUnique()
-                        .HasFilter("[SwapId] IS NOT NULL");
+                        .IsUnique();
 
                     b.HasIndex("UserId");
 
@@ -404,11 +562,11 @@ namespace Lisah.Migrations
 
                     b.HasIndex("AccountReference")
                         .IsUnique()
-                        .HasFilter("[AccountReference] IS NOT NULL");
+                        .HasFilter("\"AccountReference\" IS NOT NULL");
 
                     b.HasIndex("Nuban")
                         .IsUnique()
-                        .HasFilter("[Nuban] IS NOT NULL");
+                        .HasFilter("\"Nuban\" IS NOT NULL");
 
                     b.HasIndex("UserId", "Currency")
                         .IsUnique();

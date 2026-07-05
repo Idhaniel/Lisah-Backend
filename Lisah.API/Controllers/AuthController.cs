@@ -12,6 +12,7 @@ namespace Lisah.API.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [AllowAnonymous]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("auth")]
     public class AuthController : ControllerBase
     {
         private readonly JwtService jwtService;
@@ -72,10 +73,11 @@ namespace Lisah.API.Controllers
                 })
                 .FirstOrDefaultAsync();
 
-            // Check if user exists
+            // Anti-enumeration: a missing account and a wrong password return the SAME response,
+            // so an attacker can't probe which emails are registered.
             if (userData is null)
             {
-                return BadRequest(new ErrorResponseDto<string> { Errors = "User does not exist", StatusCode = StatusCodes.Status400BadRequest });
+                return Unauthorized(new ErrorResponseDto<string> { Errors = "Invalid email or password", StatusCode = StatusCodes.Status401Unauthorized });
             }
 
             // Check if user is verified
@@ -88,7 +90,7 @@ namespace Lisah.API.Controllers
             bool verified = passwordHandler.VerifyPassword(userData.Password, request.Password);
             if (!verified)
             {
-                return Unauthorized(new ErrorResponseDto<string> { Errors = "Invalid Password", StatusCode = StatusCodes.Status401Unauthorized });
+                return Unauthorized(new ErrorResponseDto<string> { Errors = "Invalid email or password", StatusCode = StatusCodes.Status401Unauthorized });
             }
 
             // Generate access and refresh token
@@ -178,8 +180,9 @@ namespace Lisah.API.Controllers
                 // account + OTP already exist; let them request a resend instead of 500-ing
             }
 
-            // Send Response
-            string response = $"Sign-up successful. Please check your email to verify your account. Token is {otp.Code}";
+            // Send Response. SECURITY: never echo the OTP in the API response — it must only
+            // travel via the email channel, otherwise email verification proves nothing.
+            string response = "Sign-up successful. Please check your email to verify your account.";
             return Created("", new SuccessResponseDto<string> { Data = response, StatusCode = StatusCodes.Status201Created });
         }
 

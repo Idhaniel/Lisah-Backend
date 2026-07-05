@@ -30,11 +30,11 @@ namespace Lisah.API.Data.Config
 
             builder.HasIndex(w => w.AccountReference)
                    .IsUnique()
-                   .HasFilter("[AccountReference] IS NOT NULL"); // SQL Server filtered index
+                   .HasFilter("\"AccountReference\" IS NOT NULL"); // Postgres quoting
 
             builder.HasIndex(w => w.Nuban)
                    .IsUnique()
-                   .HasFilter("[Nuban] IS NOT NULL"); // webhook funding lookups hit this
+                   .HasFilter("\"Nuban\" IS NOT NULL"); // webhook funding lookups hit this (Postgres quoting)
         }
     }
 }

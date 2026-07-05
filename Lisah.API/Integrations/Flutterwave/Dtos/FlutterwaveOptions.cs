@@ -18,5 +18,14 @@
 
         /// <summary>Where Flutterwave redirects the user after a hosted (Standard) card checkout.</summary>
         public string CardRedirectUrl { get; init; } = string.Empty;
+
+        /// <summary>
+        /// Your MERCHANT wallet's Flutterwave wallet number (found in Dashboard → Settings, sometimes
+        /// called the merchant/barter id of the main balance). Used as the destination of internal
+        /// PSA→merchant transfers (account_bank "flutterwave") when a user spends NGN on crypto.
+        /// Confirm with Flutterwave support that wallet-to-wallet transfers out of PSAs are enabled
+        /// on your account before going live.
+        /// </summary>
+        public string MerchantWalletNumber { get; init; } = string.Empty;
     }
 }

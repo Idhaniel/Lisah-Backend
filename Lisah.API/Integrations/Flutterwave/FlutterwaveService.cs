@@ -259,16 +259,7 @@ namespace Lisah.API.Integrations.Flutterwave
         }
 
 
-        // ----------------------------Card depossits (collection) -----------------------------------
-        public async Task<string> GetAllWalletsAsync(CancellationToken ct = default)
-        {
-            Console.WriteLine(_http.DefaultRequestHeaders.Authorization);
-            using var response = await _http.GetAsync("/v3/payout-subaccounts", ct);
-            var body = await response.Content.ReadAsStringAsync(ct);
-            if (!response.IsSuccessStatusCode)
-                throw new FlutterwaveException($"List wallets failed: {body}", response.StatusCode, body);
-            return body;
-        }
+        // ----------------------------Card deposits (collection) -----------------------------------
 
         /// <summary>
         /// Creates a hosted Flutterwave Standard checkout and returns the payment link.
@@ -329,7 +320,6 @@ namespace Lisah.API.Integrations.Flutterwave
 
         private async Task<TData> ReadEnvelopeAsync<TData>(HttpResponseMessage response, CancellationToken ct)
         {
-            Console.WriteLine(_http.DefaultRequestHeaders.UserAgent);
             var raw = await response.Content.ReadAsStringAsync(ct);
 
             FlwEnvelope<TData>? envelope = null;

@@ -29,7 +29,19 @@
         WithdrawalHold = 2,    // money reserved for an outgoing transfer, debit
         WithdrawalReversal = 3, // a failed withdrawal returning funds, credit
         CryptoBuyHold = 4,
-        CryptoSellCredit = 5
+        CryptoSellCredit = 5,
+        /// <summary>NGN reserved when an order-book BUY order (limit or market) is placed. Debit.</summary>
+        CryptoOrderBuyHold = 6,
+
+        /// <summary>NGN proceeds credited when an order-book SELL order fills. Credit.</summary>
+        CryptoOrderSellCredit = 7,
+
+        /// <summary>
+        /// Partial refund of an order hold: a buy filled for less than we reserved (better price,
+        /// partial fill before cancel). Credit, linked to the hold via RelatedReference.
+        /// </summary>
+        CryptoOrderRefund = 8
+
     }
 
     /// <summary>
@@ -67,4 +79,52 @@
         Completed = 3,    // swap.completed webhook received
         Failed = 4        // swap.failed webhook received (and NGN hold reversed for buys)
     }
+
+    /// <summary>Order-book order type (Quidax `ord_type`).</summary>
+    public enum CryptoOrderType
+    {
+        Limit = 1,
+        Market = 2
+    }
+
+    /// <summary>Lifecycle of an order-book order. Mirrors Quidax statuses: wait / done / cancel.</summary>
+    public enum CryptoOrderStatus
+    {
+        /// <summary>Placed on the Quidax order book, waiting to match (Quidax "wait").</summary>
+        Open = 1,
+        /// <summary>Fully matched (Quidax "done"). Buy hold settled / sell proceeds credited.</summary>
+        Done = 2,
+        /// <summary>Cancelled (Quidax "cancel"). Unfilled portion of a buy hold refunded.</summary>
+        Cancelled = 3,
+        /// <summary>Quidax rejected the order at submission. Any hold was reversed.</summary>
+        Rejected = 4
+    }
+
+    /// <summary>
+    /// What kind of asset a lock applies to. Designed to grow: when NG/US stocks land,
+    /// the same lock table and service work unchanged — only a new provider integration is added.
+    /// </summary>
+    public enum AssetType
+    {
+        Crypto = 1,
+        NgStock = 2,
+        UsStock = 3
+    }
+
+    public enum AssetLockStatus
+    {
+        /// <summary>Quantity is locked. It is excluded from "available to sell/withdraw" while UnlockAt is in the future.</summary>
+        Active = 1,
+        /// <summary>Lock matured (or was administratively released) and is now inert.</summary>
+        Released = 2
+    }
+
+    /// <summary>Where a lock came from — an instant swap buy, an order-book buy, or created manually by the user.</summary>
+    public enum AssetLockSource
+    {
+        CryptoSwap = 1,
+        CryptoOrder = 2,
+        Manual = 3
+    }
+
 }

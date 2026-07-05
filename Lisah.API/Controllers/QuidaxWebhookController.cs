@@ -3,7 +3,6 @@ using Lisah.API.Entities;
 using Lisah.API.Integrations.Quidax;
 using Lisah.API.Services;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -13,20 +12,35 @@ using System.Text.Json;
 
 namespace Lisah.API.Controllers
 {
+    /// <summary>
+    /// Receives Quidax webhooks for swap and order lifecycle events. Two layers of trust:
+    ///  1. Signature check (quidax-signature: t=&lt;unix&gt;,s=&lt;hex HMAC-SHA256 of "t.body"&gt;) when a
+    ///     webhook secret is configured.
+    ///  2. Re-query: before ANY money moves, the swap/order is re-fetched from the Quidax API and
+    ///     the authoritative state/amounts are used — exactly what the docs recommend ("verify
+    ///     events by re-querying"). A forged webhook therefore can't move money; at worst it makes
+    ///     us do a lookup.
+    /// All money paths are idempotent (ledger unique index + unique lock idempotency key), so
+    /// re-delivery is always safe.
+    /// </summary>
     [Route("api/[controller]")]
     [ApiController]
     [AllowAnonymous]
     public class QuidaxWebhookController : ControllerBase
     {
         private readonly LisahDbContext _dbContext;
-        private readonly WalletLedgerService _ledger;
+        private readonly TradeSettlementService _settlement;
         private readonly QuidaxOptions _quidaxOptions;
-        private readonly ILogger<CryptoController> _logger;
+        private readonly ILogger<QuidaxWebhookController> _logger;
 
-        public QuidaxWebhookController(LisahDbContext dbContext, WalletLedgerService ledger, IOptions<QuidaxOptions> quidaxOptions, ILogger<CryptoController> logger)
+        public QuidaxWebhookController(
+            LisahDbContext dbContext,
+            TradeSettlementService settlement,
+            IOptions<QuidaxOptions> quidaxOptions,
+            ILogger<QuidaxWebhookController> logger)
         {
             _dbContext = dbContext;
-            _ledger = ledger;
+            _settlement = settlement;
             _quidaxOptions = quidaxOptions.Value;
             _logger = logger;
         }
@@ -50,12 +64,12 @@ namespace Lisah.API.Controllers
             JsonElement root;
             try
             {
-                root = JsonDocument.Parse(raw).RootElement; 
+                root = JsonDocument.Parse(raw).RootElement;
             }
-            catch (JsonException) 
-            { 
+            catch (JsonException)
+            {
                 _logger.LogWarning("Quidax webhook body was not valid JSON.");
-                return Ok(); 
+                return Ok();
             }
 
             var evt = GetString(root, "event");
@@ -64,18 +78,64 @@ namespace Lisah.API.Controllers
                 return Ok();
             }
 
-            // We only act on swap lifecycle events; everything else is acknowledged and ignored.
-            var isCompleted = evt.Contains("swap", StringComparison.OrdinalIgnoreCase) &&
-                              (evt.Contains("completed", StringComparison.OrdinalIgnoreCase) || evt.Contains("success", StringComparison.OrdinalIgnoreCase));
-
-            var isFailed = evt.Contains("swap", StringComparison.OrdinalIgnoreCase) &&
-                           (evt.Contains("failed", StringComparison.OrdinalIgnoreCase) || evt.Contains("reversed", StringComparison.OrdinalIgnoreCase));
-
-            if (!isCompleted && !isFailed)
+            try
             {
-                return Ok();
+                // Swap lifecycle: swap_transaction.completed / .failed / .reversed
+                if (evt.Contains("swap", StringComparison.OrdinalIgnoreCase))
+                {
+                    var isCompleted = evt.Contains("completed", StringComparison.OrdinalIgnoreCase) || evt.Contains("success", StringComparison.OrdinalIgnoreCase);
+                    var isFailed = evt.Contains("failed", StringComparison.OrdinalIgnoreCase) || evt.Contains("reversed", StringComparison.OrdinalIgnoreCase);
+                    if (isCompleted || isFailed)
+                    {
+                        return await HandleSwapAsync(data, isCompleted, ct);
+                    }
+                }
+
+                // Order lifecycle: order.done / order.cancelled
+                if (evt.Contains("order", StringComparison.OrdinalIgnoreCase))
+                {
+                    var isDone = evt.Contains("done", StringComparison.OrdinalIgnoreCase);
+                    var isCancelled = evt.Contains("cancel", StringComparison.OrdinalIgnoreCase);
+                    if (isDone || isCancelled)
+                    {
+                        return await HandleOrderAsync(data, ct);
+                    }
+                }
+
+                // Internal-transfer failures: our settlement moves (DLV-/SWP-/RTN- references) should
+                // never be rejected between our own accounts — if one is, a human needs to look.
+                if (evt.Contains("withdraw", StringComparison.OrdinalIgnoreCase) &&
+                    evt.Contains("reject", StringComparison.OrdinalIgnoreCase))
+                {
+                    var reference = GetString(data, "reference");
+                    if (reference is not null &&
+                        (reference.StartsWith("DLV-") || reference.StartsWith("SWP-") || reference.StartsWith("RTN-")))
+                    {
+                        _logger.LogCritical("Quidax REJECTED internal settlement transfer {Reference} — funds may be sitting in the wrong account. Investigate immediately.", reference);
+                    }
+                    return Ok();
+                }
+            }
+            catch (QuidaxException ex)
+            {
+                // The re-query failed — return 500 so Quidax retries and we verify then.
+                _logger.LogError(ex, "Re-query failed while processing {Event}; 500 for retry.", evt);
+                return StatusCode(StatusCodes.Status500InternalServerError);
+            }
+            catch (Exception ex)
+            {
+                // Transient DB/ledger error — return 500 so Quidax retries the (idempotent) path.
+                _logger.LogError(ex, "Error processing Quidax event {Event}; returning 500 for retry.", evt);
+                return StatusCode(StatusCodes.Status500InternalServerError);
             }
 
+            return Ok(); // everything else is acknowledged and ignored
+        }
+
+        // ---------------- swaps ----------------
+
+        private async Task<IActionResult> HandleSwapAsync(JsonElement data, bool webhookSaysCompleted, CancellationToken ct)
+        {
             var swapId = GetString(data, "id");
             if (swapId is null)
             {
@@ -83,75 +143,51 @@ namespace Lisah.API.Controllers
             }
 
             var trade = await _dbContext.CryptoTrades.FirstOrDefaultAsync(t => t.SwapId == swapId, ct);
-            if (trade is null) 
-            { 
-                _logger.LogInformation("Quidax swap {SwapId} has no matching trade.", swapId); 
-                return Ok(); 
-            }
-            if (trade.Status is CryptoTradeStatus.Completed or CryptoTradeStatus.Failed)
+            if (trade is null)
             {
-                return Ok(); // already final, idempotent
+                _logger.LogInformation("Quidax swap {SwapId} has no matching trade.", swapId);
+                return Ok();
             }
 
-            try
+            // The settlement service re-queries Quidax for the authoritative state before any money
+            // moves — a forged webhook can at most make us do a lookup.
+            var final = await _settlement.TrySettleSwapAsync(trade, ct);
+            if (!final)
             {
-                if (isCompleted)
-                {
-                    await CompleteAsync(trade, ct);
-                }
-                else
-                {
-                    await FailAsync(trade, ct);
-                }
-            }
-            catch (Exception ex)
-            {
-                // Transient DB/ledger error — return 500 so Quidax retries the (idempotent) path.
-                _logger.LogError(ex, "Error processing Quidax swap {SwapId}; returning 500 for retry.", swapId);
+                // Webhook and API disagree (e.g. still "processing"). Ask for a retry rather than guessing.
+                _logger.LogWarning("Swap {SwapId} webhook said {State} but API says it's still in flight; retrying later.",
+                    swapId, webhookSaysCompleted ? "completed" : "failed");
                 return StatusCode(StatusCodes.Status500InternalServerError);
             }
 
             return Ok();
         }
 
-        private async Task CompleteAsync(CryptoTradeEntity trade, CancellationToken ct)
+        // ---------------- orders ----------------
+
+        private async Task<IActionResult> HandleOrderAsync(JsonElement data, CancellationToken ct)
         {
-            if (trade.Side == CryptoTradeSide.Buy)
+            var orderId = GetString(data, "id");
+            if (orderId is null)
             {
-                // The NGN was reserved at confirm; finalize that spend. The crypto now lives in the Quidax wallet.
-                await _ledger.MarkWithdrawalSettledAsync(trade.Reference, ct);
-            }
-            else // Sell: credit the NGN proceeds into the user's ledger.
-            {
-                var ngnWallet = await _dbContext.Wallets.FirstOrDefaultAsync(w => w.UserId == trade.UserId && w.Currency == "NGN", ct);
-                if (ngnWallet is not null)
-                {
-                    await _ledger.CreditAsync(
-                        ngnWallet.Id, trade.FiatAmount, "NGN", LedgerType.CryptoSellCredit,
-                        providerReference: trade.SwapId!, reference: $"{trade.Reference}-CREDIT",
-                        narration: $"Sell {trade.FromCurrency.ToUpperInvariant()}", ct: ct);
-                }
-                else
-                {
-                    _logger.LogError("Sell completed but user {UserId} has no NGN wallet to credit (trade {Ref}).", trade.UserId, trade.Reference);
-                }
+                return Ok();
             }
 
-            trade.Status = CryptoTradeStatus.Completed;
-            trade.CompletedAt = DateTime.UtcNow;
-            await _dbContext.SaveChangesAsync(ct);
-        }
-
-        private async Task FailAsync(CryptoTradeEntity trade, CancellationToken ct)
-        {
-            // Buy failed: refund the reserved NGN. Sell failed: nothing was debited in our ledger, so nothing to undo.
-            if (trade.Side == CryptoTradeSide.Buy)
+            var order = await _dbContext.CryptoOrders.FirstOrDefaultAsync(o => o.OrderId == orderId, ct);
+            if (order is null)
             {
-                await _ledger.ReverseWithdrawalAsync(trade.Reference, ct);
+                _logger.LogInformation("Quidax order {OrderId} has no matching row.", orderId);
+                return Ok();
             }
 
-            trade.Status = CryptoTradeStatus.Failed;
-            await _dbContext.SaveChangesAsync(ct);
+            var final = await _settlement.TrySettleOrderAsync(order, ct);
+            if (!final)
+            {
+                _logger.LogWarning("Order {OrderId} webhook fired but API still says it's open; retrying later.", orderId);
+                return StatusCode(StatusCodes.Status500InternalServerError);
+            }
+
+            return Ok();
         }
 
         // ---- signature ----
@@ -161,7 +197,10 @@ namespace Lisah.API.Controllers
             var secret = _quidaxOptions.WebhookSecret;
             if (string.IsNullOrEmpty(secret))
             {
-                return false;
+                // No secret configured. We don't hard-fail because every money-moving path re-queries
+                // the Quidax API before acting — but configure the secret; it's free defense in depth.
+                _logger.LogWarning("Quidax webhook accepted WITHOUT signature check (no WebhookSecret configured). Re-query verification still applies.");
+                return true;
             }
 
             if (!Request.Headers.TryGetValue("quidax-signature", out var header) || header.Count == 0)
@@ -212,5 +251,6 @@ namespace Lisah.API.Controllers
         {
             return obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         }
+
     }
 }

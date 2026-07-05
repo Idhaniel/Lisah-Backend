@@ -7,6 +7,7 @@ using Lisah.API.Interfaces;
 using Lisah.API.Services;
 using Lisah.API.Utilities;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
@@ -18,7 +19,11 @@ using System.Reflection;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
-Microsoft.IdentityModel.Logging.IdentityModelEventSource.ShowPII = true;
+if (builder.Environment.IsDevelopment())
+{
+    // PII in token-validation errors is invaluable while debugging and a liability anywhere else.
+    Microsoft.IdentityModel.Logging.IdentityModelEventSource.ShowPII = true;
+}
 
 
 // Temporarily unconfigure the 20 seconds request timeout for debugging purposes.
@@ -39,7 +44,7 @@ builder.Services.AddAuthentication(options =>
     options.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
 }).AddJwtBearer(options =>
 {
-    options.RequireHttpsMetadata = false; // Set to true in production
+    options.RequireHttpsMetadata = !builder.Environment.IsDevelopment(); // HTTPS enforced outside dev
     options.SaveToken = true; // hmmmm 
     options.TokenValidationParameters = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
     {
@@ -88,10 +93,30 @@ builder.Services.AddScoped<PasswordHandlerService>();
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<OtpService>();
 builder.Services.AddScoped<WalletLedgerService>();
+builder.Services.AddScoped<AssetLockService>();
+builder.Services.AddScoped<TreasuryService>();
+builder.Services.AddScoped<TradeSettlementService>();
+builder.Services.AddHostedService<MaintenanceWorker>(); // stuck-trade sweeper + nightly ledger integrity
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddSingleton<BvnProtector>();
 
 builder.Services.AddControllers();
+
+// Rate limiting: brute-force/OTP-guessing protection on the auth surface. 10 requests/min per IP
+// covers normal sign-in/sign-up flows with room to spare; a credential stuffer hits 429 instantly.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", httpContext =>
+        System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
 
 
 // Documentation services
@@ -133,11 +158,11 @@ builder.Services.AddHttpClient<DojahService>();
 builder.Services.Configure<FlutterwaveOptions>(
     builder.Configuration.GetSection(FlutterwaveOptions.SectionName)
 );
-builder.Services.AddHttpClient<FlutterwaveService>((sp, client)=>
+builder.Services.AddHttpClient<FlutterwaveService>((sp, client) =>
 {
     var config = sp.GetRequiredService<IOptions<FlutterwaveOptions>>().Value;
     client.BaseAddress = new Uri(config.BaseUrl);
-    client.DefaultRequestHeaders.Authorization =  new AuthenticationHeaderValue("Bearer", config.SecretKey);
+    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", config.SecretKey);
     client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Lisah/1.0");
     client.Timeout = TimeSpan.FromSeconds(30);
@@ -165,12 +190,18 @@ builder.Services.AddHttpClient<QuidaxService>((sp, client) =>
 });
 
 
-// CORS 
+// CORS: origins come from config ("Cors:AllowedOrigins": ["https://app.lisah.com", ...]) so prod
+// domains don't require a code change; falls back to the local dev server.
+var corsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+if (corsOrigins is null || corsOrigins.Length == 0)
+{
+    corsOrigins = new[] { "http://127.0.0.1:5500" };
+}
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("http://127.0.0.1:5500") // React dev server
+        policy.WithOrigins(corsOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod()
               .AllowCredentials();
@@ -179,22 +210,21 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-
-app.UseSwagger();
-app.UseSwaggerUI();
-app.MapScalarApiReference(options =>
+// API docs: dev always; elsewhere only with an explicit opt-in ("ExposeApiDocs": true) — a public
+// Swagger page is a free map of your attack surface.
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("ExposeApiDocs"))
 {
-    options.OpenApiRoutePattern = "/swagger/v1/swagger.json";
-});
-app.MapOpenApi();
-// Configure the HTTP request pipeline.
-//if (app.Environment.IsDevelopment())
-//{
-//    app.UseSwagger();
-//    app.UseSwaggerUI();
-//    app.MapOpenApi();
-//}
+    app.UseSwagger();
+    app.UseSwaggerUI();
+    app.MapScalarApiReference(options =>
+    {
+        options.OpenApiRoutePattern = "/swagger/v1/swagger.json";
+    });
+    app.MapOpenApi();
+}
+
 app.UseCors("AllowFrontend");
+app.UseRateLimiter();
 //var port = Environment.GetEnvironmentVariable("PORT") ?? "5000";
 //app.Urls.Add($"http://*:{port}");
 

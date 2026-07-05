@@ -143,10 +143,18 @@ namespace Lisah.API.Controllers
                 }
 
                 // 3) BVN is source of truth
+                var bvnHash = _bvnProtector.Hash(request.Bvn);
+                var bvnInUse = await dbContext.Users.AnyAsync(u => u.BvnHash == bvnHash && u.Id != userId);
+                if (bvnInUse)
+                {
+                    _logger.LogWarning("KYC rejected for user {UserId}: BVN already linked to another account.", userId);
+                    return BadRequest(new ErrorResponseDto<string> { Errors = "This BVN is already linked to another account.", StatusCode = StatusCodes.Status400BadRequest });
+                }
+
                 user.FirstName = bvn.FirstName;
                 user.LastName = bvn.LastName;
                 user.BVN = request.Bvn;
-                user.BvnHash = _bvnProtector.Hash(request.Bvn);
+                user.BvnHash = bvnHash;
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
 
@@ -237,6 +245,21 @@ namespace Lisah.API.Controllers
                 user.FirstName = bvnEntity?.FirstName ?? userPayload?.FirstName ?? "";
                 user.LastName = bvnEntity?.LastName ?? userPayload?.LastName ?? "";
                 user.BVN = bvnEntity?.Bvn;
+
+                // LOOSE END FIX: this path previously never set BvnHash, so BVN-based lookups and
+                // duplicate detection couldn't see widget-verified users. Hash it and guard duplicates.
+                if (!string.IsNullOrWhiteSpace(bvnEntity?.Bvn))
+                {
+                    var bvnHash = _bvnProtector.Hash(bvnEntity.Bvn);
+                    var bvnInUse = await dbContext.Users.AnyAsync(u => u.BvnHash == bvnHash && u.Id != userId);
+                    if (bvnInUse)
+                    {
+                        _logger.LogWarning("KYC (widget) rejected for user {UserId}: BVN already linked to another account.", userId);
+                        return BadRequest(new ErrorResponseDto<string> { Errors = "This BVN is already linked to another account.", StatusCode = StatusCodes.Status400BadRequest });
+                    }
+                    user.BvnHash = bvnHash;
+                }
+
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
 

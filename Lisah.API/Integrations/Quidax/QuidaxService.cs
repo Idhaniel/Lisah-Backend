@@ -32,6 +32,40 @@ namespace Lisah.API.Integrations.Quidax
             return PostAsync<CreateSubAccountRequest, SubAccountData>("users", request, ct);
         }
 
+        // ---- Master account ----
+
+        private static SubAccountData? _cachedMaster; // process-wide; the master identity never changes
+
+        /// <summary>
+        /// The parent/master account (GET /users/me). Its id is the fund_uid target when sweeping
+        /// NGN out of sub-accounts. Cached for the process lifetime.
+        /// </summary>
+        public async Task<SubAccountData> GetMasterAccountAsync(CancellationToken ct = default)
+        {
+            if (_cachedMaster is not null) return _cachedMaster;
+            var master = await GetAsync<SubAccountData>("users/me", ct);
+            _cachedMaster = master;
+            return master;
+        }
+
+        // ---- Withdrawals / internal transfers ----
+
+        /// <summary>
+        /// POST /users/{user_id}/withdraws. With fund_uid = a Quidax user id this is an INTERNAL
+        /// transfer (instant, off-chain): master→sub delivers bought crypto; sub→master sweeps sell
+        /// proceeds. Finality is confirmed by withdraw.successful / withdraw.rejected webhooks, but
+        /// internal moves settle in seconds. `reference` is unique — safe to retry.
+        /// </summary>
+        public Task<WithdrawalData> CreateWithdrawalAsync(string quidaxUserId, CreateWithdrawalRequest request, CancellationToken ct = default)
+        {
+            return PostAsync<CreateWithdrawalRequest, WithdrawalData>($"users/{quidaxUserId}/withdraws", request, ct);
+        }
+
+        public Task<WithdrawalData> GetWithdrawalAsync(string quidaxUserId, string withdrawalId, CancellationToken ct = default)
+        {
+            return GetAsync<WithdrawalData>($"users/{quidaxUserId}/withdraws/{withdrawalId}", ct);
+        }
+
         // ---- Wallets ----
         public Task<IReadOnlyList<WalletData>> GetWalletsAsync(string quidaxUserId, CancellationToken ct = default)
         {
@@ -63,6 +97,53 @@ namespace Lisah.API.Integrations.Quidax
         public Task<SwapTransactionData> ConfirmSwapAsync(string quidaxUserId, string quotationId, CancellationToken ct = default)
         {
             return PostAsync<object?, SwapTransactionData>($"users/{quidaxUserId}/swap_quotation/{quotationId}/confirm", null, ct);
+        }
+
+        /// <summary>
+        /// Refreshes an expired/expiring instant swap quotation (quotes are only valid ~15s).
+        /// Docs: POST /users/{user_id}/swap_quotation/{quotation_id}/refresh.
+        /// </summary>
+        public Task<SwapQuotationData> RefreshSwapQuotationAsync(string quidaxUserId, string quotationId, CancellationToken ct = default)
+        {
+            return PostAsync<object?, SwapQuotationData>($"users/{quidaxUserId}/swap_quotation/{quotationId}/refresh", null, ct);
+        }
+
+        /// <summary>
+        /// Authoritative state of a swap. The docs explicitly recommend re-querying before giving
+        /// value on a webhook ("Verify Events by Re-querying") — this is that call.
+        /// </summary>
+        public Task<SwapTransactionData> GetSwapTransactionAsync(string quidaxUserId, string swapTransactionId, CancellationToken ct = default)
+        {
+            return GetAsync<SwapTransactionData>($"users/{quidaxUserId}/swap_transactions/{swapTransactionId}", ct);
+        }
+
+        public Task<IReadOnlyList<SwapTransactionData>> GetSwapTransactionsAsync(string quidaxUserId, CancellationToken ct = default)
+        {
+            return GetAsync<IReadOnlyList<SwapTransactionData>>($"users/{quidaxUserId}/swap_transactions", ct);
+        }
+
+        // ---- Order book (limit & market orders) ----
+
+        /// <summary>
+        /// Places a limit or market order: POST /users/{user_id}/orders.
+        /// ord_type "limit" requires price; "market" must omit it. volume is in BASE units.
+        /// Response status starts at "wait"; final state ("done"/"cancel") arrives via
+        /// the order.done / order.cancelled webhooks.
+        /// </summary>
+        public Task<OrderData> CreateOrderAsync(string quidaxUserId, CreateOrderRequest request, CancellationToken ct = default)
+        {
+            return PostAsync<CreateOrderRequest, OrderData>($"users/{quidaxUserId}/orders", request, ct);
+        }
+
+        public Task<OrderData> GetOrderAsync(string quidaxUserId, string orderId, CancellationToken ct = default)
+        {
+            return GetAsync<OrderData>($"users/{quidaxUserId}/orders/{orderId}", ct);
+        }
+
+        /// <summary>Cancels an order: POST /users/{user_id}/orders/{order_id}/cancel. Cancellation is queued at Quidax and confirmed by the order.cancelled webhook.</summary>
+        public Task<OrderData> CancelOrderAsync(string quidaxUserId, string orderId, CancellationToken ct = default)
+        {
+            return PostAsync<object?, OrderData>($"users/{quidaxUserId}/orders/{orderId}/cancel", null, ct);
         }
 
         // ---------------- plumbing ----------------

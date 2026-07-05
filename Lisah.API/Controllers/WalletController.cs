@@ -324,53 +324,10 @@ namespace Lisah.API.Controllers
         }
 
 
-        /// <summary>
-        /// List all payout subaccounts on the Flutterwave account. Admin/diagnostic use.
-        /// </summary>
-        /// <remarks>
-        /// <b>Warning:</b> this returns every customer's subaccount on the platform, not just the caller's, and
-        /// currently passes the raw provider response through. Restrict it to an admin role before exposing it,
-        /// or replace it with a query of the caller's own wallets.
-        /// </remarks>
-        /// <response code="200">Subaccounts returned.</response>
-        /// <response code="401">Missing or invalid JWT.</response>
-        /// <response code="500">Unexpected error fetching subaccounts.</response>
-        [HttpGet]
-        public async Task<IActionResult> GetAllWallets()
-        {
-            // Check if authorized (disallow if not)
-            var subClaim = User.FindFirst(ClaimTypes.NameIdentifier);
-            if (subClaim is null || !int.TryParse(subClaim.Value, out int userId))
-            {
-                return Unauthorized(new ErrorResponseDto<string> { Errors = "Missing or invalid token claim", StatusCode = StatusCodes.Status401Unauthorized });
-            }
-
-            //var user = await _dbContext.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId);
-
-            try
-            {
-                var result = await _flutterwaveService.GetAllWalletsAsync();
-
-                return Ok(result);
-            }
-            catch (InvalidOperationException ex)
-            {
-                return BadRequest(new ErrorResponseDto<string>
-                {
-                    Errors = ex.Message,
-                    StatusCode = StatusCodes.Status400BadRequest
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unhandled error fetching all customers wallet");
-                return StatusCode(StatusCodes.Status500InternalServerError, new ErrorResponseDto<string>
-                {
-                    Errors = "An unexpected error occurred. Please try again.",
-                    StatusCode = StatusCodes.Status500InternalServerError
-                });
-            }
-        }
+        // NOTE: the old GET /api/wallets endpoint (list ALL payout subaccounts) was removed — it
+        // exposed every customer's PSA to any authenticated user and had no product use. Per-user
+        // balances now live at GET /api/account/balances. If you ever need a platform-wide view,
+        // build it behind a real admin role, not a user JWT.
 
         /// <summary>
         /// Simulate funding a wallet (Flutterwave test mode only).
@@ -384,8 +341,14 @@ namespace Lisah.API.Controllers
         /// <response code="401">Missing or invalid JWT.</response>
         /// <response code="500">Unexpected error during mock funding.</response>
         [HttpPost("fund")]
-        public async Task<IActionResult> FundCustomerWallet([FromBody] FundCustomerWalletDto request)
+        public async Task<IActionResult> FundCustomerWallet([FromBody] FundCustomerWalletDto request, [FromServices] IWebHostEnvironment env)
         {
+            // Test-mode helper only — never callable in production.
+            if (env.IsProduction())
+            {
+                return NotFound();
+            }
+
             // Check if authorized (disallow if not)
             var subClaim = User.FindFirst(ClaimTypes.NameIdentifier);
             if (subClaim is null || !int.TryParse(subClaim.Value, out int userId))

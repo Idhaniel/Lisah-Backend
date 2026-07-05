@@ -35,6 +35,12 @@
         /// <summary>Our own reference, also used as the ledger entry reference for the NGN leg.</summary>
         public string Reference { get; set; } = string.Empty;
 
+        /// <summary>Buys only: if set, the received crypto is auto-locked for this many days when the swap completes.</summary>
+        public int? LockDays { get; set; }
+
+        /// <summary>Quidax internal-withdrawal id of the settlement move (crypto delivery to the sub on buys, NGN sweep to master on sells).</summary>
+        public string? SettlementTransferId { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime? ConfirmedAt { get; set; }
         public DateTime? CompletedAt { get; set; }

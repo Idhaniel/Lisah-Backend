@@ -24,7 +24,7 @@ namespace Lisah.API.Data.Config
 
             // Idempotency: a given quotation/swap maps to exactly one trade row.
             builder.HasIndex(t => t.QuotationId).IsUnique();
-            builder.HasIndex(t => t.SwapId).IsUnique().HasFilter("[SwapId] IS NOT NULL");
+            builder.HasIndex(t => t.SwapId).IsUnique(); // Postgres: NULLs are distinct in unique indexes, no filter needed
             builder.HasIndex(t => t.Reference).IsUnique();
             builder.HasIndex(t => t.UserId);
         }

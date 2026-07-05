@@ -15,6 +15,8 @@ namespace Lisah.API.Data
         public DbSet<LedgerEntryEntity> Ledger { get; set;  }
         public DbSet<QuidaxAccountEntity> QuidaxAccounts { get; set; }
         public DbSet<CryptoTradeEntity> CryptoTrades { get; set; }
+        public DbSet<CryptoOrderEntity> CryptoOrders { get; set; }
+        public DbSet<AssetLockEntity> AssetLocks { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -23,6 +25,8 @@ namespace Lisah.API.Data
             modelBuilder.ApplyConfiguration(new LedgerEntryConfig());
             modelBuilder.ApplyConfiguration(new QuidaxAccountConfig());
             modelBuilder.ApplyConfiguration(new CryptoTradeConfig());
+            modelBuilder.ApplyConfiguration(new CryptoOrderConfig());
+            modelBuilder.ApplyConfiguration(new AssetLockConfig());
         }
     }    
 }
