@@ -31,11 +31,13 @@ namespace Lisah.API.Controllers
         private readonly AssetLockService _locks;
         private readonly TreasuryService _treasury;
         private readonly QuidaxOptions _options;
+        private readonly FeeOptions _fees;
         private readonly string _fiat;
         private readonly ILogger<OrdersController> _logger;
 
-        public OrdersController(LisahDbContext dbContext, QuidaxService quidaxService, WalletLedgerService ledger, AssetLockService locks, TreasuryService treasury, IOptions<QuidaxOptions> options, ILogger<OrdersController> logger)
+        public OrdersController(LisahDbContext dbContext, QuidaxService quidaxService, WalletLedgerService ledger, AssetLockService locks, TreasuryService treasury, IOptions<QuidaxOptions> options, IOptions<FeeOptions> fees, ILogger<OrdersController> logger)
         {
+            _fees = fees.Value;
             _dbContext = dbContext;
             _quidaxService = quidaxService;
             _ledger = ledger;
@@ -78,6 +80,14 @@ namespace Lisah.API.Controllers
             if (string.IsNullOrWhiteSpace(coin) || coin == _fiat)
             {
                 return BadRequest(Error("Invalid coin", 400));
+            }
+
+            // Order-book pairs are fiat pairs (e.g. usdtngn) — same gateway rule as swaps: fiat
+            // trades only against the gateway coin(s). Other tokens are reached via converts.
+            if (!_options.FiatGatewayCoins.Contains(coin, StringComparer.OrdinalIgnoreCase))
+            {
+                var gateways = string.Join(", ", _options.FiatGatewayCoins).ToUpperInvariant();
+                return BadRequest(Error($"Order-book trading is limited to {gateways}/NGN. Use /api/crypto/convert for other tokens.", 400));
             }
 
             var side = request.Side?.Trim().ToLowerInvariant() switch
@@ -137,7 +147,12 @@ namespace Lisah.API.Controllers
                 volume = request.Volume.Value;
                 if (side == CryptoTradeSide.Buy)
                 {
-                    fiatHold = decimal.Round(price.Value * volume, 2, MidpointRounding.AwayFromZero);
+                    // The user asked for an exact volume, so the fee goes ON TOP: reserve cost + fee.
+                    // (Settlement charges the fee on the EXECUTED cost, so partial fills only pay
+                    // fees on what actually filled — the rest of the reservation refunds.)
+                    var cost = decimal.Round(price.Value * volume, 2, MidpointRounding.AwayFromZero);
+                    var fee = decimal.Round(cost * _fees.BuyPercent / 100m, 2, MidpointRounding.AwayFromZero);
+                    fiatHold = cost + fee;
                 }
             }
             else if (side == CryptoTradeSide.Buy) // market buy: user thinks in NGN
@@ -146,7 +161,12 @@ namespace Lisah.API.Controllers
                 {
                     return BadRequest(Error("Market buys need a positive spendAmount (NGN)", 400));
                 }
+                // The user gave a total budget, so the fee comes OUT of it: hold the full spend,
+                // size the order from the net (spend ÷ (1 + fee%)) so executed cost + fee ≈ spend.
                 fiatHold = decimal.Round(request.SpendAmount.Value, 2, MidpointRounding.ToEven);
+                var netBudget = _fees.BuyPercent > 0m
+                    ? decimal.Round(fiatHold / (1m + _fees.BuyPercent / 100m), 2, MidpointRounding.ToZero)
+                    : fiatHold;
 
                 try
                 {
@@ -158,7 +178,7 @@ namespace Lisah.API.Controllers
                     {
                         return BadRequest(Error("No live price for this market", 400));
                     }
-                    volume = RoundDown(fiatHold / ask, 8);
+                    volume = RoundDown(netBudget / ask, 8);
                     if (volume <= 0)
                     {
                         return BadRequest(Error("spendAmount too small for this market", 400));
@@ -212,6 +232,15 @@ namespace Lisah.API.Controllers
             WalletEntity? ngnWallet = null;
             if (side == CryptoTradeSide.Buy)
             {
+                // Float guard FIRST: the master pays the executed cost (hold minus our fee), so it
+                // must be able to cover it before anything moves.
+                var (floatOk, floatMsg) = await _treasury.EnsureFloatForBuyAsync(fiatHold, ct);
+                if (!floatOk)
+                {
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                        new ErrorResponseDto<string> { Errors = floatMsg!, StatusCode = 503 });
+                }
+
                 ngnWallet = await _dbContext.Wallets.FirstOrDefaultAsync(w => w.UserId == userId && w.Currency == "NGN", ct);
                 if (ngnWallet is null)
                 {

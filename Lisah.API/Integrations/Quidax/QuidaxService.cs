@@ -146,8 +146,6 @@ namespace Lisah.API.Integrations.Quidax
             return PostAsync<object?, OrderData>($"users/{quidaxUserId}/orders/{orderId}/cancel", null, ct);
         }
 
-        // ---------------- plumbing ----------------
-
         private async Task<TData> GetAsync<TData>(string path, CancellationToken ct)
         {
             using var response = await _http.GetAsync(path, ct);

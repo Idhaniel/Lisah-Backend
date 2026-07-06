@@ -1,4 +1,4 @@
-using Lisah.API.Data;
+﻿using Lisah.API.Data;
 using Lisah.API.Dtos;
 using Lisah.API.Entities;
 using Lisah.API.Integrations.Quidax;
@@ -57,7 +57,10 @@ namespace Lisah.API.Controllers
                 return Unauthorized(Error("Invalid token", 401));
             }
 
-            var hasNgnWallet = await _dbContext.Wallets.AnyAsync(w => w.UserId == userId && w.Currency == "NGN", ct);
+            var ngnWallet = await _dbContext.Wallets.AsNoTracking()
+                .Where(w => w.UserId == userId && w.Currency == "NGN")
+                .Select(w => new { w.Nuban, w.BankName })
+                .FirstOrDefaultAsync(ct);
             var hasCryptoAccount = await _dbContext.QuidaxAccounts.AnyAsync(a => a.UserId == userId, ct);
 
             return Ok(new SuccessResponseDto<object>
@@ -73,7 +76,13 @@ namespace Lisah.API.Controllers
                     isEmailVerified = user.IsEmailVerified,
                     isPhoneVerified = user.IsPhoneVerified,
                     isKycVerified = user.IsKycVerified,
-                    hasNgnWallet,
+                    hasNgnWallet = ngnWallet is not null,
+                    // The deposit account details live in OUR DB, so including them here is free —
+                    // the frontend can show "fund via bank transfer" without a second call.
+                    // Anything requiring provider round-trips (balances, crypto holdings) stays in
+                    // GET /api/account/balances by design: /me must stay cheap enough to call on
+                    // every app open.
+                    ngnAccount = ngnWallet is null ? null : new { accountNumber = ngnWallet.Nuban, bankName = ngnWallet.BankName },
                     hasCryptoAccount
                 },
                 StatusCode = 200

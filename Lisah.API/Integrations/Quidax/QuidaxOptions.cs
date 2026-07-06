@@ -1,4 +1,4 @@
-namespace Lisah.API.Integrations.Quidax
+﻿namespace Lisah.API.Integrations.Quidax
 {
     public sealed class QuidaxOptions
     {
@@ -26,5 +26,13 @@ namespace Lisah.API.Integrations.Quidax
 
         /// <summary>Shortest lock a user may request, in days.</summary>
         public int MinLockDays { get; init; } = 1;
+
+        /// <summary>
+        /// The only coins tradeable directly against fiat ("gateway" coins). Fiat is the expensive,
+        /// treasury-heavy leg, so it's funneled through one liquid pair: NGN ⇄ USDT by default.
+        /// Everything else is reached via crypto→crypto converts (usdt→btc, btc→eth, ...), which
+        /// live entirely inside the user's sub-account — no float, no PSA moves, no ledger.
+        /// </summary>
+        public string[] FiatGatewayCoins { get; init; } = new[] { "usdt" };
     }
 }

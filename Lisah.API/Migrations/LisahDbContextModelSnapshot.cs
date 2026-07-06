@@ -111,6 +111,9 @@ namespace Lisah.Migrations
                     b.Property<decimal>("ExecutedVolume")
                         .HasColumnType("decimal(38,18)");
 
+                    b.Property<decimal>("FeeAmount")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<decimal>("FiatHold")
                         .HasColumnType("decimal(18,2)");
 
@@ -189,11 +192,20 @@ namespace Lisah.Migrations
                     b.Property<DateTime?>("ConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("ConvertFromAmount")
+                        .HasColumnType("decimal(38,18)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<decimal>("CryptoAmount")
                         .HasColumnType("decimal(38,18)");
+
+                    b.Property<decimal>("FeeAmount")
+                        .HasColumnType("decimal(38,18)");
+
+                    b.Property<string>("FeeCurrency")
+                        .HasColumnType("text");
 
                     b.Property<decimal>("FiatAmount")
                         .HasColumnType("decimal(18,2)");

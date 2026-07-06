@@ -35,8 +35,20 @@
         /// <summary>Our own reference, also used as the ledger entry reference for the NGN leg.</summary>
         public string Reference { get; set; } = string.Empty;
 
-        /// <summary>Buys only: if set, the received crypto is auto-locked for this many days when the swap completes.</summary>
+        /// <summary>Buys/converts only: if set, the received crypto is auto-locked for this many days when the swap completes.</summary>
         public int? LockDays { get; set; }
+
+        /// <summary>
+        /// Platform fee taken on this trade. Buys: NGN, carved out of what the user pays, fixed at
+        /// quote time (revenue rests in the FLW merchant wallet). Sells: NGN, taken off the actual
+        /// proceeds at settlement (revenue rests in the Quidax master — it feeds the float).
+        /// Converts: in FromCurrency, collected by sweeping it sub→master at settlement.
+        /// </summary>
+        public decimal FeeAmount { get; set; }
+        public string? FeeCurrency { get; set; }
+
+        /// <summary>Converts only: the GROSS from-coin amount the user gives up (net swapped + fee collected).</summary>
+        public decimal? ConvertFromAmount { get; set; }
 
         /// <summary>Quidax internal-withdrawal id of the settlement move (crypto delivery to the sub on buys, NGN sweep to master on sells).</summary>
         public string? SettlementTransferId { get; set; }

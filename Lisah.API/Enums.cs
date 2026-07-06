@@ -1,10 +1,10 @@
 ﻿namespace Lisah.API
 {
-    public enum OtpPurpose 
-    { 
-        EmailVerification, 
-        PasswordReset, 
-        PhoneVerification 
+    public enum OtpPurpose
+    {
+        EmailVerification,
+        PasswordReset,
+        PhoneVerification
     }
 
     public enum LedgerPostStatus
@@ -17,10 +17,10 @@
         InsufficientFunds
     }
 
-    public enum LedgerDirection 
-    { 
-        Credit = 1, 
-        Debit = 2 
+    public enum LedgerDirection
+    {
+        Credit = 1,
+        Debit = 2
     }
 
     public enum LedgerType
@@ -30,6 +30,7 @@
         WithdrawalReversal = 3, // a failed withdrawal returning funds, credit
         CryptoBuyHold = 4,
         CryptoSellCredit = 5,
+
         /// <summary>NGN reserved when an order-book BUY order (limit or market) is placed. Debit.</summary>
         CryptoOrderBuyHold = 6,
 
@@ -41,7 +42,6 @@
         /// partial fill before cancel). Credit, linked to the hold via RelatedReference.
         /// </summary>
         CryptoOrderRefund = 8
-
     }
 
     /// <summary>
@@ -50,11 +50,11 @@
     /// A withdrawal hold starts Pending and becomes Settled (transfer succeeded) or Reversed
     /// (transfer failed → a separate reversal credit is posted). Credits are Settled on creation.
     /// </summary>
-    public enum LedgerOutcome 
-    { 
-        Pending = 1, 
-        Settled = 2, 
-        Reversed = 3 
+    public enum LedgerOutcome
+    {
+        Pending = 1,
+        Settled = 2,
+        Reversed = 3
     }
 
     public enum WalletProvider
@@ -68,8 +68,9 @@
 
     public enum CryptoTradeSide
     {
-        Buy = 1,   // fiat -> crypto
-        Sell = 2   // crypto -> fiat
+        Buy = 1,     // fiat -> crypto (executes on the master; NGN leg + treasury involved)
+        Sell = 2,    // crypto -> fiat (executes on the sub; proceeds swept + credited)
+        Convert = 3  // crypto -> crypto (executes entirely inside the sub; no fiat, no ledger, no treasury)
     }
 
     public enum CryptoTradeStatus
@@ -126,5 +127,4 @@
         CryptoOrder = 2,
         Manual = 3
     }
-
 }

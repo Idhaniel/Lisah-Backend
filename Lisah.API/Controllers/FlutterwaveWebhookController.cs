@@ -17,6 +17,7 @@ namespace Lisah.API.Controllers
 {
     [Route("api/webhooks/flutterwave")]
     [ApiController]
+    [ApiExplorerSettings(IgnoreApi = true)]
     [AllowAnonymous]
     public class FlutterwaveWebhookController : ControllerBase
     {
@@ -143,10 +144,16 @@ namespace Lisah.API.Controllers
             var verified = await _flutterwaveService.VerifyTransactionAsync(flwId, ct);
             if (!string.Equals(verified.Status, "successful", StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(verified.TxRef, txRef, StringComparison.Ordinal))
+            {
                 return;
+            }
 
             var wallet = await _dbContext.Set<WalletEntity>().FirstOrDefaultAsync(w => w.Id == walletId, ct);
-            if (wallet is null) { _logger.LogWarning("Charge {TxRef} for unknown wallet {WalletId}", txRef, walletId); return; }
+            if (wallet is null)
+            { 
+                _logger.LogWarning("Charge {TxRef} for unknown wallet {WalletId}", txRef, walletId);
+                return; 
+            }
             if (!string.Equals(verified.Currency, wallet.Currency, StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Currency mismatch on {TxRef}: charge {C} vs wallet {W}", txRef, verified.Currency, wallet.Currency);
@@ -184,15 +191,23 @@ namespace Lisah.API.Controllers
             var status = GetString(data, "status");           // SUCCESSFUL / FAILED
             var reference = GetString(data, "reference");
             var debitCurrency = GetString(data, "debit_currency");
-            if (reference is null) return;
+            if (reference is null)
+            {
+                return;
+            }
 
             // (a) An outgoing withdrawal we initiated (reference starts with "WD-").
             if (reference.StartsWith("WD-", StringComparison.Ordinal))
             {
                 if (string.Equals(status, "SUCCESSFUL", StringComparison.OrdinalIgnoreCase))
+                {
                     await _ledger.MarkWithdrawalSettledAsync(reference, ct);
+                }
                 else if (string.Equals(status, "FAILED", StringComparison.OrdinalIgnoreCase))
+                {
                     await _ledger.ReverseWithdrawalAsync(reference, ct); // returns funds, idempotently
+                }
+
                 return;
             }
 
@@ -202,10 +217,16 @@ namespace Lisah.API.Controllers
             {
                 var accountNumber = GetString(data, "account_number"); // the wallet's NUBAN
                 var amount = GetDecimal(data, "amount");
-                if (accountNumber is null || amount <= 0) return;
+                if (accountNumber is null || amount <= 0)
+                {
+                    return;
+                }
 
                 var wallet = await _dbContext.Set<WalletEntity>().FirstOrDefaultAsync(w => w.Nuban == accountNumber, ct);
-                if (wallet is null) return; // not one of our customer wallets
+                if (wallet is null)
+                {
+                    return; // not one of our customer wallets
+                }
 
                 await _ledger.CreditAsync(
                     wallet.Id, amount, "NGN", LedgerType.Deposit,
@@ -227,9 +248,11 @@ namespace Lisah.API.Controllers
                 Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(expected));
         }
 
-        private static bool IsDuplicateReference(FlutterwaveException ex) =>
-            (ex.RawBody?.Contains("duplicate", StringComparison.OrdinalIgnoreCase) ?? false)
+        private static bool IsDuplicateReference(FlutterwaveException ex)
+        {
+            return (ex.RawBody?.Contains("duplicate", StringComparison.OrdinalIgnoreCase) ?? false)
             || ex.Message.Contains("duplicate", StringComparison.OrdinalIgnoreCase);
+        }
 
         private static bool TryParseWalletId(string reference, out int walletId)
         {
@@ -238,10 +261,12 @@ namespace Lisah.API.Controllers
             return parts.Length >= 2 && int.TryParse(parts[1], out walletId);
         }
 
-        private static string? GetString(JsonElement el, string prop) =>
-            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()
+        private static string? GetString(JsonElement el, string prop)
+        {
+            return el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()
             : el.TryGetProperty(prop, out var n) && n.ValueKind == JsonValueKind.Number ? n.ToString()
             : null;
+        }
 
         private static decimal GetDecimal(JsonElement el, string prop)
         {

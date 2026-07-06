@@ -1,4 +1,4 @@
-using Lisah.API.Entities;
+﻿using Lisah.API.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -25,6 +25,7 @@ namespace Lisah.API.Data.Config
             builder.Property(o => o.ExecutedVolume).HasColumnType("decimal(38,18)");
             builder.Property(o => o.AvgPrice).HasColumnType("decimal(38,18)");
             builder.Property(o => o.FiatHold).HasColumnType("decimal(18,2)");
+            builder.Property(o => o.FeeAmount).HasColumnType("decimal(18,2)");
 
             builder.Property(o => o.OrderId).HasMaxLength(64);
             builder.Property(o => o.Reference).HasMaxLength(80).IsRequired();

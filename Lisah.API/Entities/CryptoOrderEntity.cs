@@ -47,6 +47,9 @@
         /// <summary>If set, on completion the purchased quantity is auto-locked for this many days.</summary>
         public int? LockDays { get; set; }
 
+        /// <summary>Platform fee (NGN) computed on the executed cost at settlement. For buys it's part of FiatHold; for sells it's taken off the proceeds.</summary>
+        public decimal FeeAmount { get; set; }
+
         /// <summary>Quidax order id, unique once set.</summary>
         public string? OrderId { get; set; }
 

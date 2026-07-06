@@ -27,5 +27,13 @@
         /// on your account before going live.
         /// </summary>
         public string MerchantWalletNumber { get; init; } = string.Empty;
+
+        /// <summary>
+        /// TEST MODE ONLY: FLW test-mode transfers stay PENDING forever unless the reference ends
+        /// with "_PMCK" (their documented mock-success marker). With this on, every transfer
+        /// reference gets the suffix appended so transfer.completed webhooks actually fire and the
+        /// whole settle/reverse pipeline is testable end-to-end. NEVER enable in live mode.
+        /// </summary>
+        public bool AppendTestMockSuffix { get; init; } = false;
     }
 }

@@ -356,11 +356,54 @@ namespace Lisah.API.Controllers
                 return Unauthorized(new ErrorResponseDto<string> { Errors = "Missing or invalid token claim", StatusCode = StatusCodes.Status401Unauthorized });
             }
 
+            if (request.Amount <= 0)
+            {
+                return BadRequest(Error("Amount must be positive", StatusCodes.Status400BadRequest));
+            }
+
+            // Always fund the CALLER's own wallet — any Beneficiary from the client is ignored.
+            var wallet = await _dbContext.Wallets.FirstOrDefaultAsync(w => w.UserId == userId && w.Currency == "NGN");
+            if (wallet is null || wallet.AccountReference is null)
+            {
+                return BadRequest(Error("No NGN wallet — complete KYC first (wallets auto-provision)", StatusCodes.Status400BadRequest));
+            }
+
             try
             {
-                var result = await _flutterwaveService.FundCustomerWalletAsync(request);
+                // 1) FLW's documented test-mode simulator: credits the PSA's PROVIDER balance.
+                //    (POST /v3/payout-subaccounts/{account_reference}/fund-account)
+                //    Best-effort in dev: if Cloudflare/FLW blocks it, we say so honestly and still
+                //    credit OUR ledger below, because the ledger is what the app actually trades on.
+                bool providerFunded;
+                string providerNote;
+                try
+                {
+                    request.Beneficiary = wallet.AccountReference; // always the caller's own wallet
+                    await _flutterwaveService.FundCustomerWalletAsync(request);
+                    providerFunded = true;
+                    providerNote = "FLW test simulator credited the PSA.";
+                }
+                catch (FlutterwaveException ex)
+                {
+                    providerFunded = false;
+                    providerNote = $"FLW simulator was not reachable ({(int)ex.StatusCode}) — ledger credited anyway (dev).";
+                    _logger.LogWarning(ex, "Mock PSA funding failed at FLW; continuing with ledger-only credit (dev).");
+                }
 
-                return Ok(result);
+                // 2) The simulator doesn't fire the funding webhook, so OUR ledger would stay at
+                //    zero and nothing downstream would be testable. Credit it here too — this
+                //    endpoint doesn't exist in production, so the shortcut can't leak.
+                var mockRef = $"MOCK-{Guid.NewGuid():N}";
+                await _ledger.CreditAsync(
+                    wallet.Id, request.Amount, "NGN", LedgerType.Deposit,
+                    providerReference: mockRef, reference: mockRef,
+                    narration: "Mock funding (test mode)");
+
+                return Ok(new SuccessResponseDto<object>
+                {
+                    Data = new { funded = request.Amount, currency = "NGN", providerFunded, note = providerNote },
+                    StatusCode = StatusCodes.Status200OK
+                });
             }
             catch (InvalidOperationException ex)
             {

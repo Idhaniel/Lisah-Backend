@@ -1,4 +1,4 @@
-using Lisah.API.Entities;
+﻿using Lisah.API.Entities;
 using Lisah.API.Integrations.Flutterwave;
 using Lisah.API.Integrations.Flutterwave.Dtos;
 using Lisah.API.Integrations.Quidax;
@@ -33,16 +33,23 @@ namespace Lisah.API.Services
         private readonly QuidaxService _quidax;
         private readonly FlutterwaveOptions _flwOptions;
         private readonly QuidaxOptions _quidaxOptions;
+        private readonly TreasuryOptions _treasuryOptions;
         private readonly ILogger<TreasuryService> _logger;
+
+        // Auto-rebalance cooldown is process-wide: a burst of buys must not fire a burst of bank transfers.
+        private static DateTime _lastAutoRebalanceUtc = DateTime.MinValue;
+        private static readonly object _rebalanceGate = new();
 
         public TreasuryService(FlutterwaveService flutterwave, QuidaxService quidax,
             IOptions<FlutterwaveOptions> flwOptions, IOptions<QuidaxOptions> quidaxOptions,
+            IOptions<TreasuryOptions> treasuryOptions,
             ILogger<TreasuryService> logger)
         {
             _flutterwave = flutterwave;
             _quidax = quidax;
             _flwOptions = flwOptions.Value;
             _quidaxOptions = quidaxOptions.Value;
+            _treasuryOptions = treasuryOptions.Value;
             _logger = logger;
         }
 
@@ -164,5 +171,175 @@ namespace Lisah.API.Services
             || (rawBody?.Contains("already exist", StringComparison.OrdinalIgnoreCase) ?? false)
             || message.Contains("duplicate", StringComparison.OrdinalIgnoreCase)
             || message.Contains("taken", StringComparison.OrdinalIgnoreCase);
+
+        // ---------------- float management ----------------
+
+        public sealed record FloatStatus(
+            decimal QuidaxMasterNgn,
+            decimal? FlutterwaveMerchantNgn,
+            bool RebalanceConfigured,
+            bool AutoRebalanceEnabled);
+
+        /// <summary>Both sides of the float in one call — the treasury dashboard number.</summary>
+        public async Task<FloatStatus> GetFloatStatusAsync(CancellationToken ct = default)
+        {
+            var masterWallet = await _quidax.GetWalletAsync("me", _quidaxOptions.FiatCurrency, ct);
+            var masterNgn = ParseDecimal(masterWallet.Balance);
+
+            decimal? flwNgn = null;
+            try
+            {
+                var flwBalance = await _flutterwave.GetMainBalanceAsync("NGN", ct);
+                flwNgn = flwBalance.AvailableBalance;
+            }
+            catch (FlutterwaveException ex)
+            {
+                _logger.LogWarning(ex, "Could not read FLW merchant balance for float status.");
+            }
+
+            return new FloatStatus(masterNgn, flwNgn, RebalanceConfigured(), _treasuryOptions.AutoRebalance);
+        }
+
+        /// <summary>
+        /// Move NGN from the FLW merchant wallet to the Quidax master's NGN deposit account — a real
+        /// interbank transfer that lands in minutes, not milliseconds. This is the "Flutterwave has
+        /// the money but Quidax doesn't" fix.
+        /// </summary>
+        public async Task<string> RebalanceToQuidaxAsync(decimal amount, string reference, CancellationToken ct = default)
+        {
+            if (!RebalanceConfigured())
+            {
+                throw new InvalidOperationException("Treasury:QuidaxFundingBankCode / QuidaxFundingAccountNumber not configured.");
+            }
+            if (amount <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(amount));
+            }
+
+            var transfer = await _flutterwave.CreateTransferAsync(new CreateTransferRequest(
+                AccountBank: _treasuryOptions.QuidaxFundingBankCode,
+                AccountNumber: _treasuryOptions.QuidaxFundingAccountNumber,
+                Amount: amount,
+                Currency: "NGN",
+                Reference: reference,
+                Narration: "Lisah float rebalance"), ct);
+
+            _logger.LogWarning("Treasury: rebalance {Ref} of {Amount} NGN → Quidax initiated (FLW status {Status}). Funds land in minutes.",
+                reference, amount, transfer.Status);
+            return transfer.Reference;
+        }
+
+        /// <summary>
+        /// Buy-time guard: is the master NGN float deep enough to execute this buy? Called BEFORE any
+        /// hold or PSA move, so a shortfall costs the user nothing but a friendly retry message.
+        /// If auto-rebalance is on (and cooled down, and FLW actually has the money), it also fires
+        /// the top-up so the float is likely healthy on their retry.
+        /// </summary>
+        public async Task<(bool Ok, string? Message)> EnsureFloatForBuyAsync(decimal neededNgn, CancellationToken ct = default)
+        {
+            if (_treasuryOptions.SkipFloatCheck)
+            {
+                _logger.LogWarning("Treasury: float check SKIPPED (Treasury:SkipFloatCheck=true — dev/sandbox only).");
+                return (true, null);
+            }
+
+            decimal masterNgn;
+            try
+            {
+                var masterWallet = await _quidax.GetWalletAsync("me", _quidaxOptions.FiatCurrency, ct);
+                masterNgn = ParseDecimal(masterWallet.Balance);
+            }
+            catch (QuidaxException ex)
+            {
+                _logger.LogWarning(ex, "Float check failed (Quidax unreachable); allowing the buy to proceed — Quidax will reject it itself if the float is short.");
+                return (true, null);
+            }
+
+            if (masterNgn >= neededNgn)
+            {
+                return (true, null);
+            }
+
+            _logger.LogCritical("FLOAT SHORT: master has {Master} NGN, buy needs {Needed}. Top up the Quidax master (or enable Treasury:AutoRebalance).",
+                masterNgn, neededNgn);
+
+            if (_treasuryOptions.AutoRebalance && RebalanceConfigured())
+            {
+                bool shouldFire = false;
+                lock (_rebalanceGate)
+                {
+                    if (DateTime.UtcNow - _lastAutoRebalanceUtc > TimeSpan.FromMinutes(_treasuryOptions.AutoRebalanceCooldownMinutes))
+                    {
+                        _lastAutoRebalanceUtc = DateTime.UtcNow;
+                        shouldFire = true;
+                    }
+                }
+
+                if (shouldFire)
+                {
+                    try
+                    {
+                        var shortfall = neededNgn - masterNgn;
+                        var topUp = Math.Max(shortfall, _treasuryOptions.MinRebalanceAmount);
+
+                        // Never try to move more than FLW actually holds.
+                        var flw = await _flutterwave.GetMainBalanceAsync("NGN", ct);
+                        if (flw.AvailableBalance < topUp)
+                        {
+                            topUp = flw.AvailableBalance;
+                        }
+
+                        if (topUp >= shortfall && topUp > 0)
+                        {
+                            await RebalanceToQuidaxAsync(topUp, $"REB-AUTO-{Guid.NewGuid():N}", ct);
+                            return (false, "Our trading balance is being topped up — please try again in a few minutes.");
+                        }
+
+                        _logger.LogCritical("FLOAT SHORT and FLW merchant wallet can't cover it either (FLW {Flw}, shortfall {Shortfall}). Manual funding required.",
+                            flw.AvailableBalance, shortfall);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Auto-rebalance attempt failed.");
+                    }
+                }
+            }
+
+            return (false, "Buying is briefly unavailable while we top up liquidity. Please try again shortly — nothing was charged.");
+        }
+
+        private bool RebalanceConfigured() =>
+            !string.IsNullOrEmpty(_treasuryOptions.QuidaxFundingBankCode)
+            && !string.IsNullOrEmpty(_treasuryOptions.QuidaxFundingAccountNumber);
+
+        // ---------------- fee collection ----------------
+
+        /// <summary>
+        /// Collect a fee denominated in any currency out of a sub-account into the master
+        /// (used for convert fees, which are taken in the FROM coin). Reference-idempotent.
+        /// </summary>
+        public async Task<string?> CollectFromSubAsync(string subAccountId, string currency, decimal amount, string reference, CancellationToken ct = default)
+        {
+            if (amount <= 0) return null;
+            var master = await _quidax.GetMasterAccountAsync(ct);
+            try
+            {
+                var w = await _quidax.CreateWithdrawalAsync(subAccountId, new CreateWithdrawalRequest(
+                    Currency: currency,
+                    Amount: amount.ToString(CultureInfo.InvariantCulture),
+                    FundUid: master.Id,
+                    Reference: reference,
+                    Narration: "Platform fee"), ct);
+                return w.Id;
+            }
+            catch (QuidaxException ex) when (IsDuplicate(ex.RawBody, ex.Message))
+            {
+                _logger.LogInformation("Treasury: fee collection {Ref} already executed (duplicate reference).", reference);
+                return null;
+            }
+        }
+
+        private static decimal ParseDecimal(string? s) =>
+            decimal.TryParse(s, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out var d) ? d : 0m;
     }
 }

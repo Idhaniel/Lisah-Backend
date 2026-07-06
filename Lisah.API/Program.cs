@@ -95,6 +95,7 @@ builder.Services.AddScoped<OtpService>();
 builder.Services.AddScoped<WalletLedgerService>();
 builder.Services.AddScoped<AssetLockService>();
 builder.Services.AddScoped<TreasuryService>();
+builder.Services.AddScoped<WalletProvisioningService>();
 builder.Services.AddScoped<TradeSettlementService>();
 builder.Services.AddHostedService<MaintenanceWorker>(); // stuck-trade sweeper + nightly ledger integrity
 builder.Services.AddScoped<IEmailService, EmailService>();
@@ -175,6 +176,8 @@ builder.Services.AddHttpClient<FlutterwaveService>((sp, client) =>
 
 // QUIDAX
 builder.Services.Configure<QuidaxOptions>(builder.Configuration.GetSection(QuidaxOptions.SectionName));
+builder.Services.Configure<FeeOptions>(builder.Configuration.GetSection(FeeOptions.SectionName));
+builder.Services.Configure<TreasuryOptions>(builder.Configuration.GetSection(TreasuryOptions.SectionName));
 builder.Services.AddHttpClient<QuidaxService>((sp, client) =>
 {
     var config = sp.GetRequiredService<IOptions<QuidaxOptions>>().Value;

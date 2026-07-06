@@ -28,14 +28,16 @@ namespace Lisah.API.Controllers
         private readonly LisahDbContext dbContext;
         private readonly ILogger<KycController> _logger;
         private readonly IConfiguration _config;
+        private readonly WalletProvisioningService _provisioning;
 
-        public KycController(DojahService dojahService, LisahDbContext _dbContext, JwtService jwtService, ILogger<KycController> logger, IConfiguration config, BvnProtector bvnProtector)
+        public KycController(DojahService dojahService, LisahDbContext _dbContext, JwtService jwtService, ILogger<KycController> logger, IConfiguration config, BvnProtector bvnProtector, WalletProvisioningService provisioning)
         {
             _dojahService = dojahService;
             dbContext = _dbContext;
             _jwtService = jwtService;
             _logger = logger;
             _bvnProtector = bvnProtector;
+            _provisioning = provisioning;
             _config = config;
         }
 
@@ -116,6 +118,10 @@ namespace Lisah.API.Controllers
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
 
+                // KYC passed → the user's wallets exist before they even leave this screen.
+                // Best-effort: a provider hiccup logs and retries later, never fails the KYC.
+                await _provisioning.ProvisionAfterKycAsync(user);
+
                 var freshToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
                 return Ok(new SuccessResponseDto<KycResultDto>
                 {
@@ -157,6 +163,10 @@ namespace Lisah.API.Controllers
                 user.BvnHash = bvnHash;
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
+
+                // KYC passed → the user's wallets exist before they even leave this screen.
+                // Best-effort: a provider hiccup logs and retries later, never fails the KYC.
+                await _provisioning.ProvisionAfterKycAsync(user);
 
                 var freshToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
 
@@ -208,6 +218,7 @@ namespace Lisah.API.Controllers
                 _logger.LogWarning("DOJAH BYPASS — accepting KYC for user {UserId}", userId);
                 user.FirstName = "Test"; user.LastName = "User"; user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
+                await _provisioning.ProvisionAfterKycAsync(user);
                 var bypassToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
                 return Ok(new SuccessResponseDto<KycResultDto>
                 {
@@ -262,6 +273,10 @@ namespace Lisah.API.Controllers
 
                 user.IsKycVerified = true;
                 await dbContext.SaveChangesAsync();
+
+                // KYC passed → the user's wallets exist before they even leave this screen.
+                // Best-effort: a provider hiccup logs and retries later, never fails the KYC.
+                await _provisioning.ProvisionAfterKycAsync(user);
 
                 var freshToken = _jwtService.RenewAccessToken(new CreateTokenForUserDto(user.Id, user.Email, true));
                 return Ok(new SuccessResponseDto<KycResultDto>

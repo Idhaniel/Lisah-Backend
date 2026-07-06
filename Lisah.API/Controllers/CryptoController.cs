@@ -26,11 +26,13 @@ namespace Lisah.API.Controllers
         private readonly AssetLockService _locks;
         private readonly TreasuryService _treasury;
         private readonly QuidaxOptions _options;
+        private readonly FeeOptions _fees;
         private readonly string _fiat;
         private readonly ILogger<CryptoController> _logger;
 
-        public CryptoController(LisahDbContext dbContext, QuidaxService quidaxService, WalletLedgerService ledger, AssetLockService locks, TreasuryService treasury, IOptions<QuidaxOptions> options, ILogger<CryptoController> logger)
+        public CryptoController(LisahDbContext dbContext, QuidaxService quidaxService, WalletLedgerService ledger, AssetLockService locks, TreasuryService treasury, IOptions<QuidaxOptions> options, IOptions<FeeOptions> fees, ILogger<CryptoController> logger)
         {
+            _fees = fees.Value;
             _dbContext = dbContext;
             _quidaxService = quidaxService;
             _ledger = ledger;
@@ -180,6 +182,16 @@ namespace Lisah.API.Controllers
                 return BadRequest(Error("Amount must be greater than zero", 400));
             }
 
+            // Fiat is the expensive leg (PSA moves, float, treasury), so it's funneled through the
+            // gateway coin(s) — NGN ⇄ USDT by default. Everything else is a crypto→crypto convert.
+            if (!_options.FiatGatewayCoins.Contains(coin, StringComparer.OrdinalIgnoreCase))
+            {
+                var gateways = string.Join(", ", _options.FiatGatewayCoins).ToUpperInvariant();
+                return BadRequest(Error(side == CryptoTradeSide.Buy
+                    ? $"Direct naira purchases are limited to {gateways}. Buy {gateways} first, then use /api/crypto/convert to swap into {coin.ToUpperInvariant()}."
+                    : $"Direct naira sales are limited to {gateways}. Convert {coin.ToUpperInvariant()} to {gateways} first, then sell.", 400));
+            }
+
             // lockDays only makes sense on buys; validate bounds up front so the user isn't
             // surprised after the money moved.
             if (request.LockDays is int days)
@@ -216,7 +228,24 @@ namespace Lisah.API.Controllers
 
             // Buy: spend NGN (from_amount in NGN). Sell: spend COIN (from_amount in coin).
             var (from, to) = side == CryptoTradeSide.Buy ? (_fiat, coin) : (coin, _fiat);
-            var amount = request.Amount.ToString(CultureInfo.InvariantCulture);
+
+            // BUY fee is carved out of what the user pays, fixed at quote time: user pays GROSS,
+            // Quidax swaps the NET, the fee stays in the FLW merchant wallet as revenue.
+            // SELL fee is on the ACTUAL proceeds and is applied at settlement (see TradeSettlementService);
+            // here we only estimate it for display.
+            decimal grossPay = request.Amount;
+            decimal buyFee = 0m;
+            if (side == CryptoTradeSide.Buy && _fees.BuyPercent > 0m)
+            {
+                grossPay = decimal.Round(grossPay, 2, MidpointRounding.ToEven);
+                buyFee = decimal.Round(grossPay * _fees.BuyPercent / 100m, 2, MidpointRounding.AwayFromZero);
+            }
+            var netSwapAmount = side == CryptoTradeSide.Buy ? grossPay - buyFee : request.Amount;
+            if (netSwapAmount <= 0)
+            {
+                return BadRequest(Error("Amount too small after fees", 400));
+            }
+            var amount = netSwapAmount.ToString(CultureInfo.InvariantCulture);
 
             // Execution account: users never hold NGN at Quidax, so BUYS run on the MASTER ("me",
             // whose NGN float pays) and the coins are delivered to the sub on completion. SELLS run
@@ -228,7 +257,9 @@ namespace Lisah.API.Controllers
                 var quote = await _quidaxService.CreateSwapQuotationAsync(executionAccount, new CreateSwapRequest(from, to, FromAmount: amount), ct);
 
                 // Persist the trade in QuoteCreated state so confirm/webhooks can find it.
-                var fiatAmount = side == CryptoTradeSide.Buy ? ParseDecimal(quote.FromAmount) : ParseDecimal(quote.ToAmount);
+                // For buys FiatAmount is the GROSS the user pays (net swapped + fee) — the ledger
+                // hold and the PSA→merchant move must both cover the full spend.
+                var fiatAmount = side == CryptoTradeSide.Buy ? grossPay : ParseDecimal(quote.ToAmount);
                 var cryptoAmount = side == CryptoTradeSide.Buy ? ParseDecimal(quote.ToAmount) : ParseDecimal(quote.FromAmount);
 
                 var trade = new CryptoTradeEntity
@@ -244,6 +275,8 @@ namespace Lisah.API.Controllers
                     QuotedPrice = quote.QuotedPrice,
                     QuotationId = quote.Id,
                     LockDays = side == CryptoTradeSide.Buy ? request.LockDays : null,
+                    FeeAmount = buyFee,
+                    FeeCurrency = buyFee > 0 ? "NGN" : null,
                     Reference = $"{(side == CryptoTradeSide.Buy ? "BUY" : "SELL")}-{userId}-{Guid.NewGuid():N}"
                 };
                 _dbContext.Add(trade);
@@ -256,8 +289,13 @@ namespace Lisah.API.Controllers
                         quotationId = quote.Id,
                         side = side.ToString().ToLowerInvariant(),
                         coin = coin.ToUpperInvariant(),
-                        youPay = new { amount = ParseDecimal(quote.FromAmount), currency = from.ToUpperInvariant() },
-                        youReceive = new { amount = ParseDecimal(quote.ToAmount), currency = to.ToUpperInvariant() },
+                        youPay = new { amount = side == CryptoTradeSide.Buy ? grossPay : ParseDecimal(quote.FromAmount), currency = from.ToUpperInvariant() },
+                        fee = side == CryptoTradeSide.Buy
+                            ? new { amount = buyFee, currency = "NGN" }
+                            : new { amount = decimal.Round(ParseDecimal(quote.ToAmount) * _fees.SellPercent / 100m, 2, MidpointRounding.AwayFromZero), currency = "NGN" },
+                        youReceive = side == CryptoTradeSide.Buy
+                            ? new { amount = ParseDecimal(quote.ToAmount), currency = to.ToUpperInvariant() }
+                            : new { amount = ParseDecimal(quote.ToAmount) - decimal.Round(ParseDecimal(quote.ToAmount) * _fees.SellPercent / 100m, 2, MidpointRounding.AwayFromZero), currency = to.ToUpperInvariant() },
                         rate = quote.QuotedPrice,
                         expiresAt = quote.ExpiresAt,
                         lockDays = trade.LockDays,
@@ -320,6 +358,15 @@ namespace Lisah.API.Controllers
             WalletEntity? ngnWallet = null;
             if (side == CryptoTradeSide.Buy)
             {
+                // Float guard FIRST: if the Quidax master can't cover the swap, stop before any
+                // money moves. Costs the user nothing but a friendly retry (and may auto-top-up).
+                var netSwap = trade.FiatAmount - trade.FeeAmount;
+                var (floatOk, floatMsg) = await _treasury.EnsureFloatForBuyAsync(netSwap, ct);
+                if (!floatOk)
+                {
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, Error(floatMsg!, 503));
+                }
+
                 ngnWallet = await _dbContext.Wallets.FirstOrDefaultAsync(w => w.UserId == userId && w.Currency == "NGN", ct);
                 if (ngnWallet is null)
                 {
@@ -327,9 +374,14 @@ namespace Lisah.API.Controllers
                 }
 
                 var debit = await _ledger.TryDebitAsync(
-                    ngnWallet.Id, trade.FiatAmount, "NGN", LedgerType.CryptoBuyHold,
-                    providerReference: trade.Reference, reference: trade.Reference,
-                    narration: $"Buy {trade.ToCurrency.ToUpperInvariant()}", ct: ct);
+                    ngnWallet.Id, 
+                    trade.FiatAmount, 
+                    "NGN", 
+                    LedgerType.CryptoBuyHold,
+                    providerReference: trade.Reference, 
+                    reference: trade.Reference,
+                    narration: $"Buy {trade.ToCurrency.ToUpperInvariant()}",
+                    ct: ct);
 
                 if (debit.InsufficientFunds)
                 {
@@ -390,6 +442,195 @@ namespace Lisah.API.Controllers
             }
         }
 
+        // ---------------- crypto → crypto converts ----------------
+
+        /// <summary>
+        /// Quote a crypto→crypto swap (e.g. USDT → BTC) inside the user's own holdings.
+        /// </summary>
+        /// <remarks>
+        /// This is how users reach every non-gateway coin: buy USDT with naira once, then convert
+        /// freely between supported tokens. Converts run entirely inside the sub-account — no fiat,
+        /// no treasury, near-instant. Pass <c>lockDays</c> to auto-lock the RECEIVED coin the moment
+        /// the convert completes (the "buy and lock" button for tokens). Locked holdings can't be
+        /// converted — the amount is checked against the unlocked balance.
+        /// </remarks>
+        /// <response code="200">Quote returned (valid ~15 seconds; confirm or refresh).</response>
+        /// <response code="400">Invalid pair/amount, or amount exceeds unlocked holdings.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable.</response>
+        [HttpPost("convert/quote")]
+        public async Task<ActionResult<ApiResponseDto>> ConvertQuote([FromBody] ConvertQuoteDto request, CancellationToken ct)
+        {
+            if (!TryGetUserId(out int userId))
+            {
+                return Unauthorized(Error("Invalid token", 401));
+            }
+
+            var fromCoin = request.FromCoin?.Trim().ToLowerInvariant();
+            var toCoin = request.ToCoin?.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(fromCoin) || string.IsNullOrWhiteSpace(toCoin)
+                || fromCoin == toCoin || fromCoin == _fiat || toCoin == _fiat)
+            {
+                return BadRequest(Error("Invalid coin pair (fiat pairs go through buy/sell, not convert)", 400));
+            }
+            if (request.Amount <= 0)
+            {
+                return BadRequest(Error("Amount must be positive", 400));
+            }
+            if (request.LockDays is int days && (days < _options.MinLockDays || days > _options.MaxLockDays))
+            {
+                return BadRequest(Error($"lockDays must be between {_options.MinLockDays} and {_options.MaxLockDays}", 400));
+            }
+
+            var (quidaxUserId, err) = await EnsureSubAccountAsync(userId, ct);
+            if (err is not null)
+            {
+                return err;
+            }
+
+            // Fee in the FROM coin, rounded DOWN so it can never overdraw. Quidax swaps the net.
+            var convertFee = _fees.ConvertPercent > 0m
+                ? RoundDown(request.Amount * _fees.ConvertPercent / 100m, 8)
+                : 0m;
+            var netAmount = request.Amount - convertFee;
+            if (netAmount <= 0)
+            {
+                return BadRequest(Error("Amount too small after fees", 400));
+            }
+
+            // The user gives up GROSS (net swapped + fee collected) — check it against UNLOCKED holdings.
+            var (available, availErr) = await GetAvailableToSellAsync(userId, quidaxUserId!, fromCoin, ct);
+            if (availErr is not null)
+            {
+                return availErr;
+            }
+            if (request.Amount > available)
+            {
+                return BadRequest(Error($"Amount exceeds available (unlocked) balance of {available} {fromCoin.ToUpperInvariant()}", 400));
+            }
+
+            try
+            {
+                var quote = await _quidaxService.CreateSwapQuotationAsync(quidaxUserId!,
+                    new CreateSwapRequest(fromCoin, toCoin, FromAmount: netAmount.ToString(CultureInfo.InvariantCulture)), ct);
+
+                var trade = new CryptoTradeEntity
+                {
+                    UserId = userId,
+                    QuidaxUserId = quidaxUserId!,
+                    Side = CryptoTradeSide.Convert,
+                    Status = CryptoTradeStatus.QuoteCreated,
+                    FromCurrency = fromCoin,
+                    ToCurrency = toCoin,
+                    FiatAmount = 0m,
+                    CryptoAmount = ParseDecimal(quote.ToAmount),
+                    QuotedPrice = quote.QuotedPrice,
+                    QuotationId = quote.Id,
+                    LockDays = request.LockDays,
+                    FeeAmount = convertFee,
+                    FeeCurrency = convertFee > 0 ? fromCoin : null,
+                    ConvertFromAmount = request.Amount,
+                    Reference = $"CVT-{userId}-{Guid.NewGuid():N}"
+                };
+                _dbContext.Add(trade);
+                await _dbContext.SaveChangesAsync(ct);
+
+                return Ok(new SuccessResponseDto<object>
+                {
+                    Data = new
+                    {
+                        quotationId = quote.Id,
+                        youPay = new { amount = request.Amount, currency = fromCoin.ToUpperInvariant() },
+                        fee = new { amount = convertFee, currency = fromCoin.ToUpperInvariant() },
+                        youReceive = new { amount = ParseDecimal(quote.ToAmount), currency = toCoin.ToUpperInvariant() },
+                        rate = quote.QuotedPrice,
+                        expiresAt = quote.ExpiresAt,
+                        lockDays = trade.LockDays,
+                        note = "Quote is valid for ~15 seconds. Confirm before it expires, or refresh it."
+                    },
+                    StatusCode = 200
+                });
+            }
+            catch (QuidaxException ex) { return MapError(ex); }
+        }
+
+        /// <summary>
+        /// Confirm a crypto→crypto convert quote.
+        /// </summary>
+        /// <remarks>
+        /// Executes on the user's sub-account. Completion (and the auto-lock, if requested) lands via
+        /// webhook/sweeper — poll <c>GET /api/crypto/trades/{reference}</c> for the final state.
+        /// </remarks>
+        /// <response code="200">Convert submitted; completion arrives asynchronously.</response>
+        /// <response code="400">Quote not found, already actioned, or amount now exceeds unlocked holdings.</response>
+        /// <response code="401">Missing or invalid JWT.</response>
+        /// <response code="503">Quidax was temporarily unavailable (e.g. quote expired — refresh it).</response>
+        [HttpPost("convert/confirm")]
+        public async Task<ActionResult<ApiResponseDto>> ConvertConfirm([FromBody] TradeConfirmDto request, CancellationToken ct)
+        {
+            if (!TryGetUserId(out int userId))
+            {
+                return Unauthorized(Error("Invalid token", 401));
+            }
+            if (string.IsNullOrWhiteSpace(request.QuotationId))
+            {
+                return BadRequest(Error("quotationId is required", 400));
+            }
+
+            var trade = await _dbContext.CryptoTrades.FirstOrDefaultAsync(
+                t => t.QuotationId == request.QuotationId && t.UserId == userId && t.Side == CryptoTradeSide.Convert, ct);
+            if (trade is null)
+            {
+                return BadRequest(Error("Quote not found", 400));
+            }
+            if (trade.Status != CryptoTradeStatus.QuoteCreated)
+            {
+                return BadRequest(Error("Quote already actioned", 400));
+            }
+
+            // Last-gate availability re-check: gross = net + fee still must fit in unlocked holdings.
+            var gross = trade.ConvertFromAmount ?? 0m;
+            var (available, availErr) = await GetAvailableToSellAsync(userId, trade.QuidaxUserId, trade.FromCurrency, ct);
+            if (availErr is not null)
+            {
+                return availErr;
+            }
+            if (gross > available)
+            {
+                return BadRequest(Error($"Amount exceeds available (unlocked) balance of {available} {trade.FromCurrency.ToUpperInvariant()}", 400));
+            }
+
+            try
+            {
+                var swap = await _quidaxService.ConfirmSwapAsync(trade.QuidaxUserId, trade.QuotationId, ct);
+                trade.SwapId = swap.Id;
+                trade.Status = CryptoTradeStatus.Confirmed;
+                trade.ConfirmedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync(ct);
+
+                return Ok(new SuccessResponseDto<object>
+                {
+                    Data = new
+                    {
+                        reference = trade.Reference,
+                        status = "Processing",
+                        youReceive = new { amount = trade.CryptoAmount, currency = trade.ToCurrency.ToUpperInvariant() },
+                        lockDays = trade.LockDays,
+                        note = trade.LockDays is null
+                            ? "Completion lands via webhook — poll GET /api/crypto/trades/{reference}."
+                            : "On completion the received coins are auto-locked. Poll GET /api/crypto/trades/{reference}."
+                    },
+                    StatusCode = 200
+                });
+            }
+            catch (QuidaxException ex)
+            {
+                trade.Status = CryptoTradeStatus.Failed;
+                await _dbContext.SaveChangesAsync(ct);
+                return MapError(ex);
+            }
+        }
+
         // ---------------- refresh / status / history ----------------
 
         /// <summary>
@@ -427,9 +668,21 @@ namespace Lisah.API.Controllers
                 var quote = await _quidaxService.RefreshSwapQuotationAsync(
                     TradeSettlementService.ExecutionAccount(trade.Side, trade.QuidaxUserId), quotationId, ct);
 
-                // Amounts can shift with the market — persist the refreshed legs so confirm holds the right NGN.
-                trade.FiatAmount = trade.Side == CryptoTradeSide.Buy ? ParseDecimal(quote.FromAmount) : ParseDecimal(quote.ToAmount);
-                trade.CryptoAmount = trade.Side == CryptoTradeSide.Buy ? ParseDecimal(quote.ToAmount) : ParseDecimal(quote.FromAmount);
+                // Amounts can shift with the market — persist the refreshed RECEIVE leg and rate.
+                // What the user pays doesn't change on refresh (buys: gross NGN incl. fee; sells:
+                // coin amount), so FiatAmount on buys is deliberately left alone.
+                if (trade.Side == CryptoTradeSide.Buy)
+                {
+                    trade.CryptoAmount = ParseDecimal(quote.ToAmount);
+                }
+                else if (trade.Side == CryptoTradeSide.Sell)
+                {
+                    trade.FiatAmount = ParseDecimal(quote.ToAmount);
+                }
+                else // Convert: receive leg is the to-coin
+                {
+                    trade.CryptoAmount = ParseDecimal(quote.ToAmount);
+                }
                 trade.QuotedPrice = quote.QuotedPrice;
                 await _dbContext.SaveChangesAsync(ct);
 
@@ -655,6 +908,12 @@ namespace Lisah.API.Controllers
             userId = 0;
             var sub = User.FindFirstValue(ClaimTypes.NameIdentifier);
             return int.TryParse(sub, out userId);
+        }
+
+        private static decimal RoundDown(decimal value, int decimals)
+        {
+            var factor = (decimal)Math.Pow(10, decimals);
+            return Math.Floor(value * factor) / factor;
         }
 
         private static decimal ParseDecimal(string? s) =>

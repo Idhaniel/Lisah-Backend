@@ -1,8 +1,9 @@
-using Lisah.API.Data;
+﻿using Lisah.API.Data;
 using Lisah.API.Entities;
 using Lisah.API.Integrations.Quidax;
 using Lisah.API.Integrations.Quidax.Dtos;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using System.Globalization;
 
 namespace Lisah.API.Services
@@ -25,20 +26,22 @@ namespace Lisah.API.Services
         private readonly AssetLockService _locks;
         private readonly TreasuryService _treasury;
         private readonly QuidaxService _quidax;
+        private readonly FeeOptions _fees;
         private readonly ILogger<TradeSettlementService> _logger;
 
         public TradeSettlementService(LisahDbContext db, WalletLedgerService ledger, AssetLockService locks,
-            TreasuryService treasury, QuidaxService quidax, ILogger<TradeSettlementService> logger)
+            TreasuryService treasury, QuidaxService quidax, IOptions<FeeOptions> fees, ILogger<TradeSettlementService> logger)
         {
             _db = db;
             _ledger = ledger;
             _locks = locks;
             _treasury = treasury;
             _quidax = quidax;
+            _fees = fees.Value;
             _logger = logger;
         }
 
-        /// <summary>Which Quidax account a trade/order executes on. Buys run on the master, sells on the sub.</summary>
+        /// <summary>Which Quidax account a trade/order executes on. Buys run on the master; sells and converts on the sub (that's where the crypto lives).</summary>
         public static string ExecutionAccount(CryptoTradeSide side, string subAccountId) =>
             side == CryptoTradeSide.Buy ? "me" : subAccountId;
 
@@ -100,27 +103,61 @@ namespace Lisah.API.Services
                         note: $"Auto-lock on buy ({days}d)", ct: ct);
                 }
             }
+            else if (trade.Side == CryptoTradeSide.Convert)
+            {
+                // CONVERT: both legs live in the sub already; there's no money to move except the
+                // fee (in the FROM coin), collected sub→master. Then auto-lock the received coin.
+                var received = actualReceived > 0 ? actualReceived : trade.CryptoAmount;
+
+                if (trade.FeeAmount > 0 && trade.FeeCurrency is not null)
+                {
+                    var transferId = await _treasury.CollectFromSubAsync(
+                        trade.QuidaxUserId, trade.FeeCurrency, trade.FeeAmount, $"FEE-{trade.Reference}", ct);
+                    trade.SettlementTransferId ??= transferId;
+                }
+
+                if (trade.LockDays is int convertLockDays && convertLockDays > 0)
+                {
+                    await _locks.CreateLockAsync(
+                        trade.UserId, AssetType.Crypto, trade.ToCurrency, received,
+                        unlockAtUtc: DateTime.UtcNow.AddDays(convertLockDays),
+                        source: AssetLockSource.CryptoSwap,
+                        sourceReference: trade.Reference,
+                        idempotencyKey: $"SWAP-{trade.Reference}",
+                        note: $"Auto-lock on convert ({convertLockDays}d)", ct: ct);
+                }
+            }
             else // SELL: the swap ran on the sub, so the NGN landed there. Sweep it out immediately.
             {
-                var proceeds = actualReceived > 0 ? actualReceived : trade.FiatAmount;
-                proceeds = decimal.Round(proceeds, 2, MidpointRounding.ToEven);
+                var grossProceeds = actualReceived > 0 ? actualReceived : trade.FiatAmount;
+                grossProceeds = decimal.Round(grossProceeds, 2, MidpointRounding.ToEven);
+
+                // Sell fee is taken off the ACTUAL proceeds: the user is credited net; the fee
+                // portion stays in the Quidax master after the sweep (it literally feeds the float).
+                var sellFee = _fees.SellPercent > 0m
+                    ? decimal.Round(grossProceeds * _fees.SellPercent / 100m, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
+                var netProceeds = grossProceeds - sellFee;
+                trade.FeeAmount = sellFee;
+                trade.FeeCurrency = sellFee > 0 ? "NGN" : trade.FeeCurrency;
 
                 var transferId = await _treasury.SweepNgnFromSubAsync(
-                    trade.QuidaxUserId, proceeds, $"SWP-{trade.Reference}", ct);
+                    trade.QuidaxUserId, grossProceeds, $"SWP-{trade.Reference}", ct);
                 trade.SettlementTransferId ??= transferId;
 
                 var ngnWallet = await _db.Wallets.FirstOrDefaultAsync(w => w.UserId == trade.UserId && w.Currency == "NGN", ct);
                 if (ngnWallet is not null)
                 {
-                    // Credit the user's ledger with the ACTUAL executed proceeds...
+                    // Credit the user's ledger with the NET proceeds...
                     await _ledger.CreditAsync(
-                        ngnWallet.Id, proceeds, "NGN", LedgerType.CryptoSellCredit,
+                        ngnWallet.Id, netProceeds, "NGN", LedgerType.CryptoSellCredit,
                         providerReference: trade.SwapId!, reference: $"{trade.Reference}-CREDIT",
-                        narration: $"Sell {trade.FromCurrency.ToUpperInvariant()}", provider: "quidax", ct: ct);
+                        narration: sellFee > 0 ? $"Sell {trade.FromCurrency.ToUpperInvariant()} (fee {sellFee} NGN)" : $"Sell {trade.FromCurrency.ToUpperInvariant()}",
+                        provider: "quidax", ct: ct);
 
                     // ...and physically top up their PSA from the merchant wallet so bank
                     // withdrawals (which debit the PSA) keep working. Reference-idempotent.
-                    await _treasury.MoveMerchantNgnToUserAsync(ngnWallet, proceeds, $"FUND-{trade.Reference}", "Crypto sale proceeds", ct);
+                    await _treasury.MoveMerchantNgnToUserAsync(ngnWallet, netProceeds, $"FUND-{trade.Reference}", "Crypto sale proceeds", ct);
                 }
                 else
                 {
@@ -147,7 +184,7 @@ namespace Lisah.API.Services
                     await _treasury.MoveMerchantNgnToUserAsync(ngnWallet, trade.FiatAmount, $"RTN-{trade.Reference}", "Purchase reversal", ct);
                 }
             }
-            // Sell failed: the crypto never left the sub in this model; nothing to undo.
+            // Sell/convert failed: the crypto never left the sub in this model; nothing to undo.
 
             trade.Status = CryptoTradeStatus.Failed;
             await _db.SaveChangesAsync(ct);
@@ -205,6 +242,8 @@ namespace Lisah.API.Services
                 if (executedVolume > 0m)
                 {
                     // Deliver the coins that actually filled from master → the user's sub.
+                    // (Executed cost was paid by the master float; the fee portion of the hold
+                    // never reaches Quidax — it stays in the FLW merchant wallet as revenue.)
                     var transferId = await _treasury.DeliverCryptoToSubAsync(
                         order.QuidaxUserId, order.BaseUnit, executedVolume, $"DLV-{order.Reference}", ct);
                     order.SettlementTransferId ??= transferId;
@@ -248,6 +287,13 @@ namespace Lisah.API.Services
             {
                 if (executedCost > 0m)
                 {
+                    var sellOrderFee = _fees.SellPercent > 0m
+                        ? decimal.Round(executedCost * _fees.SellPercent / 100m, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+                    var netProceeds = executedCost - sellOrderFee;
+                    order.FeeAmount = sellOrderFee;
+
+                    // Sweep the GROSS to master (the fee stays there, feeding the float); pay the user NET.
                     var transferId = await _treasury.SweepNgnFromSubAsync(
                         order.QuidaxUserId, executedCost, $"SWP-{order.Reference}", ct);
                     order.SettlementTransferId ??= transferId;
@@ -255,11 +301,12 @@ namespace Lisah.API.Services
                     if (ngnWallet is not null)
                     {
                         await _ledger.CreditAsync(
-                            ngnWallet.Id, executedCost, "NGN", LedgerType.CryptoOrderSellCredit,
+                            ngnWallet.Id, netProceeds, "NGN", LedgerType.CryptoOrderSellCredit,
                             providerReference: $"ORDSELL-{order.OrderId}", reference: $"{order.Reference}-CREDIT",
-                            narration: $"Sell {order.BaseUnit.ToUpperInvariant()} (order)", provider: "quidax", ct: ct);
+                            narration: sellOrderFee > 0 ? $"Sell {order.BaseUnit.ToUpperInvariant()} (order, fee {sellOrderFee} NGN)" : $"Sell {order.BaseUnit.ToUpperInvariant()} (order)",
+                            provider: "quidax", ct: ct);
 
-                        await _treasury.MoveMerchantNgnToUserAsync(ngnWallet, executedCost, $"FUND-{order.Reference}", "Crypto sale proceeds", ct);
+                        await _treasury.MoveMerchantNgnToUserAsync(ngnWallet, netProceeds, $"FUND-{order.Reference}", "Crypto sale proceeds", ct);
                     }
                     else
                     {

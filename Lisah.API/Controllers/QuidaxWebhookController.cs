@@ -23,6 +23,7 @@ namespace Lisah.API.Controllers
     /// All money paths are idempotent (ledger unique index + unique lock idempotency key), so
     /// re-delivery is always safe.
     /// </summary>
+    [ApiExplorerSettings(IgnoreApi = true)]
     [Route("api/[controller]")]
     [ApiController]
     [AllowAnonymous]

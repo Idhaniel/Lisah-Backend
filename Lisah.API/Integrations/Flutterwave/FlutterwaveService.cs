@@ -4,6 +4,7 @@ using Lisah.API.Integrations.Flutterwave.Dtos;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -26,6 +27,18 @@ namespace Lisah.API.Integrations.Flutterwave
             _db = db;
             _options = options.Value;
             _logger = logger;
+
+            // Cloudflare in front of api.flutterwave.com bot-scores requests. .NET's HttpClient
+            // sends NO User-Agent by default, which is the classic trigger for the
+            // "Just a moment..." managed-challenge 403. Identify ourselves like a normal API client.
+            if (!_http.DefaultRequestHeaders.UserAgent.Any())
+            {
+                _http.DefaultRequestHeaders.UserAgent.ParseAdd("LisahAPI/1.0 (+https://lisah.app)");
+            }
+            if (!_http.DefaultRequestHeaders.Accept.Any())
+            {
+                _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            }
         }
 
         // Get Access Token with auto refreshing
@@ -258,6 +271,12 @@ namespace Lisah.API.Integrations.Flutterwave
             return GetAsync<PsaBalanceData>($"/v3/payout-subaccounts/{accountReference}/balances", ct);
         }
 
+        /// <summary>The MERCHANT (main) wallet balance for a currency — the FLW side of the float.</summary>
+        public Task<MainBalanceData> GetMainBalanceAsync(string currency, CancellationToken ct = default)
+        {
+            return GetAsync<MainBalanceData>($"/v3/balances/{currency}", ct);
+        }
+
 
         // ----------------------------Card deposits (collection) -----------------------------------
 
@@ -291,19 +310,49 @@ namespace Lisah.API.Integrations.Flutterwave
         /// </summary>
         public Task<TransferData> CreateTransferAsync(CreateTransferRequest request, CancellationToken ct = default)
         {
+            // Test aid: "_PMCK"-suffixed references make FLW test-mode transfers complete instead of
+            // hanging PENDING (per their testing docs). The webhook controller strips the suffix
+            // before matching references, so the rest of the pipeline is untouched.
+            if (_options.AppendTestMockSuffix && !request.Reference.EndsWith("_PMCK", StringComparison.Ordinal))
+            {
+                request = request with { Reference = $"{request.Reference}_PMCK" };
+            }
             return PostAsync<CreateTransferRequest, TransferData>("/v3/transfers", request, ct);
         }
 
-        public async Task<string> FundCustomerWalletAsync(FundCustomerWalletDto request)
+        /// <summary>
+        /// TEST MODE simulator: POST /v3/payout-subaccounts/{ref}/fund-account. Goes through the
+        /// standard envelope handling so a blocked/failed call THROWS instead of silently returning
+        /// an HTML error page as a "result".
+        /// </summary>
+        public async Task<string> FundCustomerWalletAsync(FundCustomerWalletDto request, CancellationToken ct = default)
         {
             var body = new
             {
                 currency = request.Currency,
                 amount = request.Amount
             };
-            var response = await _http.PostAsJsonAsync($"/v3/payout-subaccounts/{request.Beneficiary}/fund-account", body);
-            return await response.Content.ReadAsStringAsync();
+            using var response = await _http.PostAsJsonAsync($"/v3/payout-subaccounts/{request.Beneficiary}/fund-account", body, JsonOpts, ct);
+            var raw = await response.Content.ReadAsStringAsync(ct);
+
+            if (LooksLikeCloudflareChallenge(response, raw))
+            {
+                throw new FlutterwaveException(
+                    "Payment provider blocked the request (Cloudflare challenge). See server logs for fixes.",
+                    response.StatusCode, raw);
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new FlutterwaveException("Mock funding failed at Flutterwave.", response.StatusCode, raw);
+            }
+            return raw; // JSON like {"status":"success","message":"Successfully funded NGN wallet.","data":null}
         }
+
+        private static bool LooksLikeCloudflareChallenge(HttpResponseMessage response, string raw) =>
+            (response.StatusCode == HttpStatusCode.Forbidden || (int)response.StatusCode == 503)
+            && raw.TrimStart().StartsWith("<", StringComparison.Ordinal)
+            && (raw.Contains("challenges.cloudflare.com", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Just a moment", StringComparison.OrdinalIgnoreCase));
 
         private async Task<TData> GetAsync<TData>(string path, CancellationToken ct)
         {
@@ -321,6 +370,17 @@ namespace Lisah.API.Integrations.Flutterwave
         private async Task<TData> ReadEnvelopeAsync<TData>(HttpResponseMessage response, CancellationToken ct)
         {
             var raw = await response.Content.ReadAsStringAsync(ct);
+
+            if (LooksLikeCloudflareChallenge(response, raw))
+            {
+                _logger.LogError("Flutterwave request blocked by a Cloudflare challenge ({Status}). " +
+                    "Fixes: ensure a User-Agent header is sent (now set by default), avoid flagged egress IPs " +
+                    "(VPNs/some datacenters), and if it persists ask FLW support to allowlist your server IP.",
+                    (int)response.StatusCode);
+                throw new FlutterwaveException(
+                    "Payment provider blocked the request (Cloudflare challenge). See server logs for fixes.",
+                    response.StatusCode, raw);
+            }
 
             FlwEnvelope<TData>? envelope = null;
             try
