@@ -397,7 +397,7 @@ namespace Lisah.API.Controllers
             }
             return Ok(new SuccessResponseDto<string>
             {
-                Data = $"Verification email resent successfully. Code is {otp.Code}",
+                Data = $"Verification email resent successfully.",
                 StatusCode = StatusCodes.Status200OK
             });
         }
@@ -443,7 +443,6 @@ namespace Lisah.API.Controllers
                     // account + OTP already exist; let them request a resend instead of 500-ing
                 }
             }
-            generic += $"Code is {otp.Code}";
             return Ok(new SuccessResponseDto<string>
             {
                 Data = generic,
